@@ -86,6 +86,8 @@ beforeEach(() => {
   fake.state.logBreakdown = [];
   fake.state.logSearchPages = {};
   fake.state.nextIdCounter = 1;
+  delete fake.state.everyCall;
+  delete fake.state.everyIngest;
 
   t = convexTest(schema, modules);
 });
@@ -973,5 +975,44 @@ describe("logs resource operations", () => {
         },
       ],
     });
+  });
+});
+
+describe("the account's status", () => {
+  const status = async () => (await t.query(query("connection:forOrganization"), { organization: ORG }))[0].status;
+  const list = (connection: string) => t.action(action("metrics:list"), { connection, caller: CALLER, parent: { namespace: "prod" } });
+  const ingest = (connection: string) => t.action(action("metrics:ingest"), {
+    connection, caller: CALLER, id: "prod/http.requests", samples: [{ timestamp: Date.now(), value: 1, kind: "gauge" }],
+  });
+  let connected: string;
+  beforeEach(async () => {
+    connected = await connectFull();
+    await grantAll(connected);
+  });
+
+  test("is expired once Maple refuses the API key, until the person signs in again", async () => {
+    expect(await status()).toEqual({ _tag: "Connected" });
+    fake.state.everyCall = () => Response.json({ error: { type: "authentication_error", code: "invalid_credentials" } }, { status: 401 });
+    expect(await list(connected)).toMatchObject({ status: "refused", reason: expect.stringContaining("sign in again") });
+    expect(await status()).toEqual({ _tag: "SignInExpired" });
+    delete fake.state.everyCall;
+    expect(await connectFull()).toBe(connected);
+    expect(await status()).toEqual({ _tag: "Connected" });
+  });
+
+  test.each([
+    { name: "a missing scope", answer: () => Response.json({ error: { type: "permission_error", code: "insufficient_scope" } }, { status: 403 }) },
+    { name: "a rate limit", answer: () => new Response(null, { status: 429, headers: { "retry-after": "5" } }) },
+    { name: "an outage", answer: () => new Response(null, { status: 503 }) },
+  ])("stays connected after $name", async ({ answer }) => {
+    fake.state.everyCall = answer;
+    expect(await list(connected)).toMatchObject({ status: "refused" });
+    expect(await status()).toEqual({ _tag: "Connected" });
+  });
+
+  test("stays connected when ingest refuses the source's own secret", async () => {
+    fake.state.everyIngest = () => new Response(null, { status: 401 });
+    expect(await ingest(connected)).toMatchObject({ status: "refused", reason: expect.stringContaining("HTTP 401") });
+    expect(await status()).toEqual({ _tag: "Connected" });
   });
 });

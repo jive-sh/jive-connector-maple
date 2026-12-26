@@ -1,5 +1,5 @@
 import { Effect, Option, Result } from "effect";
-import { defineDeviceSignIn, type DeviceSignInAttempt } from "jive-abstract-connector";
+import { defineDeviceSignIn, DeviceVerification, type DeviceSignInAttempt } from "jive-abstract-connector";
 import { mapleIdentity } from "../identity";
 import { MAPLE_ORIGINS, parseMapleRegion } from "../regions";
 import { api } from "./_generated/api";
@@ -24,8 +24,8 @@ const connectingFailed = (reason: string): string => `connecting failed: ${reaso
 export const { start, poll, present, reserve, cancelStart, activate, claim, finishPoll } = defineDeviceSignIn({
   system: mapleIdentity.system,
   name: mapleIdentity.name,
-  origins: MAPLE_ORIGINS,
-  sealingKey: () => env.CONNECTION_KEY,
+  verification: DeviceVerification.Origins({ origins: MAPLE_ORIGINS, maybeDefaultUrl: Option.none() }),
+  maybeSealingKey: () => Option.fromUndefinedOr(env.CONNECTION_KEY),
   begin: async ({ inputs, requested }) => {
     const asked = connector.request(requested);
     if (asked.status === "refused") return asked;
@@ -35,11 +35,14 @@ export const { start, poll, present, reserve, cancelStart, activate, claim, fini
       return { status: "refused", reason: `Unsupported Maple region "${regionInput}". Use "us" or "eu".` };
     }
     const started = await Effect.runPromise(Effect.result(startMapleDevice(maybeRegion.value)));
-    if (Result.isFailure(started)) return null;
+    if (Result.isFailure(started)) return { status: "failed" };
     // Carry the chosen region inside the sealed deviceCode payload so `approve` polls the same regional host.
     return {
-      ...started.success,
-      deviceCode: blobOfDeviceSignIn({ deviceCode: started.success.deviceCode, region: maybeRegion.value }),
+      status: "granted",
+      grant: {
+        ...started.success,
+        deviceCode: blobOfDeviceSignIn({ deviceCode: started.success.deviceCode, region: maybeRegion.value }),
+      },
     };
   },
   approve: async (ctx, { organization, uses, deviceCode, requested }): Promise<DeviceSignInAttempt> => {
@@ -66,10 +69,10 @@ export const { start, poll, present, reserve, cancelStart, activate, claim, fini
       return {
         status: "connected",
         account: answer.account.name,
-        connectionId: answer.connection,
-        ...("previousNotEnded" in answer && typeof answer.previousNotEnded === "string"
-          ? { previousNotEnded: answer.previousNotEnded }
-          : {}),
+        maybeConnectionId: Option.some(answer.connection),
+        maybePreviousNotEnded: "previousNotEnded" in answer && typeof answer.previousNotEnded === "string"
+          ? Option.some(answer.previousNotEnded)
+          : Option.none(),
       };
     }
     switch (answer.reason) {

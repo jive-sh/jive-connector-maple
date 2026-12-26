@@ -1,10 +1,10 @@
-import { Effect, Layer, pipe } from "effect";
-import type { ConnectorSystem, DeviceCodeGrant, SystemFailure } from "jive-abstract-connector";
+import { Effect, Layer, Option, pipe } from "effect";
+import type { ConnectorSystem, DeviceCodeGrant, SystemError, SystemFailure } from "jive-abstract-connector";
 import type { observability } from "jive-resource-provider-observability";
 import { LEGACY_RESOURCES, credentialFor, type RequestedResource } from "../../credential";
 import { mapleIdentity } from "../../identity";
 import type { MapleAddresses, MapleRegion } from "../../regions";
-import { MapleFailure, REFUSALS, toSystemFailure } from "./failure";
+import { MapleFailure, REFUSALS, toSystemError, toSystemFailure } from "./failure";
 import { mapleHttpLayer } from "./http/impl";
 import type { MapleHttp, MapleToken } from "./http/interface";
 import * as logs from "./logs";
@@ -33,35 +33,40 @@ export function mapleSystem(input: {
   readonly defaultRegion: () => MapleRegion;
   readonly addressesFor: (region: MapleRegion) => MapleAddresses;
 }): MapleSystem {
+  const provided = <A>(
+    region: MapleRegion,
+    step: () => Effect.fn.Return<A, MapleFailure, MapleHttp>,
+  ): Effect.Effect<A, MapleFailure> =>
+    pipe(Effect.gen(step), Effect.provide(Layer.suspend(() => mapleHttpLayer(input.addressesFor(region)))));
+
+  /** Signing in, and ending a sign-in. */
   const runInRegion = <A>(
     region: MapleRegion,
     step: () => Effect.fn.Return<A, MapleFailure, MapleHttp>,
-  ): Effect.Effect<A, SystemFailure> =>
-    pipe(
-      Effect.gen(step),
-      Effect.mapError(toSystemFailure),
-      Effect.provide(Layer.suspend(() => mapleHttpLayer(input.addressesFor(region)))),
-    );
+  ): Effect.Effect<A, SystemFailure> => Effect.mapError(provided(region, step), toSystemFailure);
 
   const call = <CallInput extends { readonly token: MapleToken }, A>(
     step: (callInput: CallInput) => Effect.fn.Return<A, MapleFailure, MapleHttp>,
-  ) => (callInput: CallInput): Effect.Effect<A, SystemFailure> =>
-    runInRegion(callInput.token.region, () => step(callInput));
+  ) => (callInput: CallInput): Effect.Effect<A, SystemError> =>
+    Effect.mapError(provided(callInput.token.region, () => step(callInput)), toSystemError);
 
   return {
     system: mapleIdentity.system,
     refusals: REFUSALS,
     credentialFor,
     legacyResources: LEGACY_RESOURCES,
+    setupSteps: [],
     startDevice: (region?: MapleRegion) =>
       Effect.suspend(() => {
         const resolved = region ?? input.defaultRegion();
         return runInRegion(resolved, function* () {
           const started = yield* signIn.startDevice();
-          const { verificationUrlComplete, ...grant } = started;
-          return verificationUrlComplete === null
-            ? grant
-            : { ...grant, verificationUrlComplete };
+          const { verificationUrl, verificationUrlComplete, ...grant } = started;
+          return {
+            ...grant,
+            maybeVerificationUrl: Option.some(verificationUrl),
+            maybeVerificationUrlComplete: Option.fromNullOr(verificationUrlComplete),
+          };
         });
       }),
     exchange: ({ blob, requested }: { readonly blob: string; readonly requested: ReadonlyArray<RequestedResource> }) =>

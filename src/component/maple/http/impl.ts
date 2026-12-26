@@ -54,11 +54,7 @@ class MapleHttpImpl implements IMapleHttp {
     const request = body === undefined
       ? base
       : pipe(base, HttpClientRequest.bodyText(JSON.stringify(body), "application/json"));
-    return yield* this.send({
-      targetAddress: this.addresses.api,
-      request,
-      named: `${method} /v2/${path.join("/")}`,
-    });
+    return yield* this.asPerson({ request, named: `${method} /v2/${path.join("/")}` });
   }
 
   *apiForm({ apiKey, path, form }: MapleFormRequest): Effect.fn.Return<MapleAnswer, MapleFailure> {
@@ -68,11 +64,7 @@ class MapleHttpImpl implements IMapleHttp {
       HttpClientRequest.bearerToken(apiKey),
       HttpClientRequest.bodyUrlParams(form),
     );
-    return yield* this.send({
-      targetAddress: this.addresses.api,
-      request,
-      named: `POST /v2/${path.join("/")}`,
-    });
+    return yield* this.asPerson({ request, named: `POST /v2/${path.join("/")}` });
   }
 
   *ingest({ sourceSecret, path, body }: MapleIngestRequest): Effect.fn.Return<MapleAnswer, MapleFailure> {
@@ -87,6 +79,12 @@ class MapleHttpImpl implements IMapleHttp {
       request,
       named: `POST /v1/${path.join("/")}`,
     });
+  }
+
+  /** A call with the sign-in's API key, whose answer says when Maple no longer takes it. */
+  private *asPerson(input: { readonly request: HttpClientRequest.HttpClientRequest; readonly named: string }): Effect.fn.Return<MapleAnswer, MapleFailure> {
+    const answer = yield* this.send({ ...input, targetAddress: this.addresses.api });
+    return { ...answer, refusesSignIn: answer.status === 401 };
   }
 
   private *send({
@@ -110,6 +108,7 @@ class MapleHttpImpl implements IMapleHttp {
         status: response.status,
         retryAfter: response.headers["retry-after"] ?? null,
         text: yield* response.text,
+        refusesSignIn: false,
       };
     });
     return yield* pipe(

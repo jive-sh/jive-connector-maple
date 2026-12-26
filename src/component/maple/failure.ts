@@ -1,5 +1,5 @@
-import { Data } from "effect";
-import type { SystemFailure } from "jive-abstract-connector";
+import { Data, Option } from "effect";
+import { signInExpired, type SystemError, type SystemFailure } from "jive-abstract-connector";
 
 /**
  * Fixed safe refusal messages for sign-in and connection failures. `jive-abstract-connector` exposes
@@ -21,12 +21,20 @@ export const REFUSALS = {
 
 export type RefusalCode = keyof typeof REFUSALS;
 
+/**
+ * Maple couldn't be reached, or refused. `signInExpired` marks Maple's word that it no longer takes the sign-in's API key:
+ * HTTP 401 `invalid_credentials` to a call with it. A missing scope is 403, and a 401 from ingest is about the source's own
+ * secret, so neither is one
+ * (https://github.com/MapleTechLabs/maple/blob/e6c38bb3266848eea48bf3e9ba321a0a92b34f84/packages/domain/src/http/v2/errors.ts).
+ */
 export class MapleFailure extends Data.TaggedError("MapleFailure")<{
   readonly message: string;
   readonly code?: RefusalCode;
+  readonly signInExpired?: true;
 }> {}
 
 export const toSystemFailure = (error: MapleFailure): SystemFailure =>
-  error.code === undefined
-    ? { _tag: "SystemFailure", message: error.message }
-    : { _tag: "SystemFailure", message: error.message, code: error.code };
+  ({ _tag: "SystemFailure", message: error.message, maybeCode: Option.fromUndefinedOr(error.code) });
+
+/** The failure of a connection's own call: a refused API key is an expired sign-in. */
+export const toSystemError = (error: MapleFailure): SystemError => error.signInExpired === true ? signInExpired : toSystemFailure(error);

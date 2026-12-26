@@ -7,8 +7,10 @@ import type { ConnectorIdentity } from "jive-abstract-connector";
 export const mapleIdentity = {
   system: "maple",
   name: "Maple",
-  connect: {
-    inputs: [],
-    steps: [{ kind: "device-code" }, { kind: "done" }],
+  signIn: {
+    _tag: "Offered",
+    declaration: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] },
   },
+  reach: "account",
+  passkeySites: [],
 } as const satisfies ConnectorIdentity;

@@ -1,6 +1,6 @@
 # jive-connector-maple
 
-A public Jive connector for [Maple](https://maple.dev), implementing `jive-resource-provider-observability@0.1.0` on `jive-abstract-connector@0.12.0` as a Convex component for organization Convex servers.
+A public Jive connector for [Maple](https://maple.dev), implementing `jive-resource-provider-observability@0.2.0` on `jive-abstract-connector@0.14.0` as a Convex component for organization Convex servers.
 
 ## What it implements
 
@@ -41,6 +41,10 @@ Set the component environment variable `MAPLE_REGION` to `"eu"` (or pass `inputs
 - **Zero credentials leaked outside the org Convex server:** `connection.issue` always returns `unavailable` — CI pipelines and callers invoke observability resource actions directly through the organization's Convex server with zero GitHub Actions secrets. Both `apiKey` and `sourceSecret` are registered with `secretsOf` so `jive-abstract-connector` scrubs them from any failure message.
 - **Rollback and disconnect cleanup:** Any failure during sign-in setup deletes any newly created source and revokes the CLI session (`DELETE /api/auth/cli/session`). Disconnecting a connection best-effort deletes the managed source (`DELETE /v2/sources/:id`, ignoring 404) and revokes the CLI session.
 - **Token lifetime:** Maple CLI API keys expire after 90 days and cannot be refreshed (`refreshable: false`); reconnect via device sign-in when expired.
+
+## Account status
+
+`connection.forOrganization` answers each account's `status`: `Connected` or `SignInExpired`. A sign-in expires when Maple answers a call made with the API key with HTTP 401 ([Maple's errors](https://github.com/MapleTechLabs/maple/blob/e6c38bb3266848eea48bf3e9ba321a0a92b34f84/packages/domain/src/http/v2/errors.ts)). The person signs in again to clear it. A 401 from ingest is about the source's own secret, so it changes nothing. Neither does a missing scope (403), a rate limit, an outage or a timeout. The status changes when a call finds out: nothing asks Maple on a schedule.
 
 ## Required Maple permissions
 

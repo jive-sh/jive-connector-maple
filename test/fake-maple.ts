@@ -52,6 +52,10 @@ export interface FakeMapleState {
   logBreakdown: Array<{ name: string; value: number }>;
   logSearchPages: Record<string, { data: Array<Record<string, unknown>>; next_cursor: string | null }>;
   nextIdCounter: number;
+  /** What every call made with the sign-in's token is answered with, however good the token. */
+  everyCall?: () => Response;
+  /** What every ingest call is answered with. */
+  everyIngest?: () => Response;
 }
 
 export function createFakeMaple() {
@@ -123,6 +127,9 @@ export function createFakeMaple() {
         body,
         rawBody,
       });
+
+      if (state.everyCall !== undefined && url.pathname.startsWith("/v2/")) return state.everyCall();
+      if (state.everyIngest !== undefined && url.pathname.startsWith("/v1/")) return state.everyIngest();
 
       // --- CLI Device Auth & Session ---
       if (request.method === "POST" && url.pathname === "/api/auth/cli/device") {

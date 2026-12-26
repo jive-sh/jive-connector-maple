@@ -39,6 +39,7 @@ export function unexpected({
   const retry = answer.status === 429 && answer.retryAfter !== null ? ` (retry after ${answer.retryAfter}s)` : "";
   return new MapleFailure({
     message: `${doing}: Maple answered HTTP ${answer.status}${retry}`,
+    ...(answer.refusesSignIn ? { signInExpired: true as const } : {}),
     ...(code === undefined ? {} : { code }),
   });
 }

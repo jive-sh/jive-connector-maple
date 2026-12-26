@@ -45,6 +45,8 @@ export interface MapleAnswer {
   readonly status: number;
   readonly retryAfter: string | null;
   readonly text: string;
+  /** Maple no longer takes the API key the call was made with. */
+  readonly refusesSignIn: boolean;
 }
 
 /**

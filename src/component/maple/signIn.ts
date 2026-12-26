@@ -180,7 +180,7 @@ export function* exchange({
   readonly requested: ReadonlyArray<RequestedResource>;
   readonly defaultRegion: MapleRegion;
 }): Effect.fn.Return<{
-  readonly credential: { readonly blob: string; readonly expiresAt: number; readonly refreshable: false };
+  readonly credential: { readonly blob: string; readonly maybeExpiresAt: Option.Option<number>; readonly refreshable: false };
   readonly account: { readonly id: string; readonly name: string };
   readonly covers: ReadonlyArray<RequestedResource>;
 }, MapleFailure, MapleHttp> {
@@ -316,7 +316,7 @@ export function* exchange({
     return {
       credential: {
         blob: JSON.stringify(stored),
-        expiresAt: polledAt + MAPLE_TOKEN_LIFETIME_MS,
+        maybeExpiresAt: Option.some(polledAt + MAPLE_TOKEN_LIFETIME_MS),
         refreshable: false as const,
       },
       account: { id: org.id, name: accountName },

@@ -4,7 +4,7 @@ import { addressesForRegion, resolveMapleRegion, type MapleRegion } from "../reg
 import type { MapleToken } from "./maple/http/interface";
 import { mapleSystem } from "./maple/system";
 
-const PROVIDERS = [observability] as const;
+const PROVIDERS: readonly [typeof observability] = [observability];
 
 export const configuredMapleRegion = (): MapleRegion => resolveMapleRegion(process.env["MAPLE_REGION"]);
 
@@ -24,4 +24,5 @@ export const startMapleDevice = maple.startDevice;
 export const connector: ReturnType<typeof defineConnector<typeof PROVIDERS, MapleToken>> = defineConnector({
   providers: PROVIDERS,
   system: maple,
+  requireAccountActivation: () => false,
 });

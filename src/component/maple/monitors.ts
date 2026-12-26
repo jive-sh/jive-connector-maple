@@ -1,4 +1,4 @@
-import { Clock, Effect, Result, Schema } from "effect";
+import { Clock, Effect, Option, Result, Schema } from "effect";
 import type {
   LogSeverity,
   MetricAggregation,
@@ -320,14 +320,14 @@ function* fetchRuleInNamespace({
   token,
   namespace,
   monitor,
-  immutableIds,
+  maybeImmutableIds,
 }: {
   readonly token: MapleToken;
   readonly namespace: string;
   readonly monitor: string;
-  readonly immutableIds: ReadonlyArray<string> | null;
+  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<V2AlertRule | null, MapleFailure, MapleHttp> {
-  if (immutableIds !== null && !immutableIds.includes(monitor)) return null;
+  if (Option.exists(maybeImmutableIds, (pinned) => !pinned.includes(monitor))) return null;
   const http = yield* MapleHttp;
   const answer = yield* http.api({ apiKey: token.apiKey, method: "GET", path: ["alerts", "rules", monitor] });
   if (answer.status === 404) return null;
@@ -341,17 +341,17 @@ function* fetchRuleInNamespace({
 export function* create({
   token,
   spec,
-  immutableIds,
+  maybeImmutableIds,
 }: {
   readonly token: MapleToken;
   readonly spec: MonitorSpec;
-  readonly immutableIds: ReadonlyArray<string> | null;
+  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<
   { readonly status: "ready"; readonly resource: MonitorResource } | { readonly status: "refused"; readonly reason: string },
   MapleFailure,
   MapleHttp
 > {
-  if (immutableIds !== null) {
+  if (Option.isSome(maybeImmutableIds)) {
     return { status: "refused", reason: "The grant pins an existing monitor id, so a new monitor cannot be created." };
   }
   const tag = validateNamespaceTag(spec.namespace);
@@ -387,12 +387,12 @@ export function* create({
 export function* get({
   token,
   parts,
-  immutableIds,
+  maybeImmutableIds,
 }: {
   readonly token: MapleToken;
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
-  readonly immutableIds: ReadonlyArray<string> | null;
+  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<
   { readonly status: "found"; readonly resource: MonitorResource } | { readonly status: "missing" },
   MapleFailure,
@@ -401,7 +401,7 @@ export function* get({
   const namespace = parts["namespace"] ?? "";
   const monitor = parts["monitor"] ?? "";
   const http = yield* MapleHttp;
-  const rule = yield* fetchRuleInNamespace({ token, namespace, monitor, immutableIds });
+  const rule = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
   if (rule === null) return { status: "missing" };
   return {
     status: "found",
@@ -447,13 +447,13 @@ export function* update({
   token,
   parts,
   changes,
-  immutableIds,
+  maybeImmutableIds,
 }: {
   readonly token: MapleToken;
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
   readonly changes: MonitorChanges;
-  readonly immutableIds: ReadonlyArray<string> | null;
+  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<
   | { readonly status: "ready"; readonly resource: MonitorResource }
   | { readonly status: "missing" }
@@ -463,7 +463,7 @@ export function* update({
 > {
   const namespace = parts["namespace"] ?? "";
   const monitor = parts["monitor"] ?? "";
-  const existing = yield* fetchRuleInNamespace({ token, namespace, monitor, immutableIds });
+  const existing = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
   if (existing === null) return { status: "missing" };
 
   const patch: Record<string, unknown> = {};
@@ -505,16 +505,16 @@ export function* update({
 export function* remove({
   token,
   parts,
-  immutableIds,
+  maybeImmutableIds,
 }: {
   readonly token: MapleToken;
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
-  readonly immutableIds: ReadonlyArray<string> | null;
+  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<{ readonly status: "removed" } | { readonly status: "missing" }, MapleFailure, MapleHttp> {
   const namespace = parts["namespace"] ?? "";
   const monitor = parts["monitor"] ?? "";
-  const existing = yield* fetchRuleInNamespace({ token, namespace, monitor, immutableIds });
+  const existing = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
   if (existing === null) return { status: "missing" };
 
   const http = yield* MapleHttp;
@@ -528,12 +528,12 @@ export function* remove({
 export function* status({
   token,
   parts,
-  immutableIds,
+  maybeImmutableIds,
 }: {
   readonly token: MapleToken;
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
-  readonly immutableIds: ReadonlyArray<string> | null;
+  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<{
   readonly status: "found";
   readonly state: MonitorState;
@@ -543,7 +543,7 @@ export function* status({
 }, MapleFailure, MapleHttp> {
   const namespace = parts["namespace"] ?? "";
   const monitor = parts["monitor"] ?? "";
-  const rule = yield* fetchRuleInNamespace({ token, namespace, monitor, immutableIds });
+  const rule = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
   if (rule === null) {
     return yield* new MapleFailure({ message: `Maple monitor "${namespace}/${monitor}" was not found.` });
   }
@@ -646,14 +646,14 @@ export function* mute({
   parts,
   until,
   reason,
-  immutableIds,
+  maybeImmutableIds,
 }: {
   readonly token: MapleToken;
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
   readonly until: number;
   readonly reason: string;
-  readonly immutableIds: ReadonlyArray<string> | null;
+  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<{
   readonly status: "muted";
   readonly silenceId: string;
@@ -673,7 +673,7 @@ export function* mute({
 
   const namespace = parts["namespace"] ?? "";
   const monitor = parts["monitor"] ?? "";
-  const existing = yield* fetchRuleInNamespace({ token, namespace, monitor, immutableIds });
+  const existing = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
   if (existing === null) {
     return yield* new MapleFailure({ message: `Maple monitor "${namespace}/${monitor}" was not found.` });
   }
@@ -710,17 +710,17 @@ export function* unmute({
   token,
   parts,
   silenceId,
-  immutableIds,
+  maybeImmutableIds,
 }: {
   readonly token: MapleToken;
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
   readonly silenceId?: string;
-  readonly immutableIds: ReadonlyArray<string> | null;
+  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<{ readonly status: "unmuted" }, MapleFailure, MapleHttp> {
   const namespace = parts["namespace"] ?? "";
   const monitor = parts["monitor"] ?? "";
-  const existing = yield* fetchRuleInNamespace({ token, namespace, monitor, immutableIds });
+  const existing = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
   if (existing === null) {
     return yield* new MapleFailure({ message: `Maple monitor "${namespace}/${monitor}" was not found.` });
   }

@@ -34,9 +34,9 @@ describe("identity and regions", () => {
   test("mapleIdentity declares device-code sign-in with no inputs", () => {
     expect(mapleIdentity.system).toBe("maple");
     expect(mapleIdentity.name).toBe("Maple");
-    expect(mapleIdentity.connect).toEqual({
-      inputs: [],
-      steps: [{ kind: "device-code" }, { kind: "done" }],
+    expect(mapleIdentity.signIn).toEqual({
+      _tag: "Offered",
+      declaration: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] },
     });
   });
 
