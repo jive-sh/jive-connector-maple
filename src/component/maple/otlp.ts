@@ -74,15 +74,15 @@ const toOtlpMetrics = (item: MetricBatchItem) => {
   return Arr.dedupe(item.samples.map(({ kind }) => kind)).map((kind) => ({
     name: item.name,
     ...Option.match(maybeUnit, { onNone: () => ({}), onSome: (unit) => ({ unit }) }),
-    ...dataOf(kind, item.samples.filter((sample) => sample.kind === kind)),
+    ...dataOf(
+      kind,
+      item.samples.filter((sample) => sample.kind === kind),
+    ),
   }));
 };
 
 /** Builds an OTLP/HTTP JSON `ExportMetricsServiceRequest` body (`resourceMetrics` camelCase root). */
-export function buildOtlpMetricsPayload(input: {
-  readonly namespace: string;
-  readonly items: ReadonlyArray<MetricBatchItem>;
-}) {
+export function buildOtlpMetricsPayload(input: { readonly namespace: string; readonly items: ReadonlyArray<MetricBatchItem> }) {
   return {
     resourceMetrics: [
       {
@@ -104,11 +104,7 @@ export function buildOtlpMetricsPayload(input: {
 }
 
 /** Builds an OTLP/HTTP JSON `ExportLogsServiceRequest` body (`resourceLogs` camelCase root). */
-export function buildOtlpLogsPayload(input: {
-  readonly namespace: string;
-  readonly stream: string;
-  readonly entries: ReadonlyArray<LogIngestEntry>;
-}) {
+export function buildOtlpLogsPayload(input: { readonly namespace: string; readonly stream: string; readonly entries: ReadonlyArray<LogIngestEntry> }) {
   const logRecords = input.entries.map((entry) => {
     const severity = LOG_SEVERITY_TO_OTLP[entry.severity];
     const timeUnixNano = toUnixNanoString(entry.timestamp);
@@ -144,31 +140,33 @@ export function buildOtlpLogsPayload(input: {
 
 const NumericOrStringCount = Schema.Union([Schema.Number, Schema.String]);
 
-const OtlpPartialSuccessResponse = Schema.fromJsonString(Schema.Struct({
-  partialSuccess: Schema.OptionFromOptionalKey(Schema.Struct({
-    rejectedDataPoints: Schema.OptionFromOptionalKey(NumericOrStringCount),
-    rejectedLogRecords: Schema.OptionFromOptionalKey(NumericOrStringCount),
-    errorMessage: Schema.OptionFromOptionalKey(Schema.String),
-  })),
-}));
+const OtlpPartialSuccessResponse = Schema.fromJsonString(
+  Schema.Struct({
+    partialSuccess: Schema.OptionFromOptionalKey(
+      Schema.Struct({
+        rejectedDataPoints: Schema.OptionFromOptionalKey(NumericOrStringCount),
+        rejectedLogRecords: Schema.OptionFromOptionalKey(NumericOrStringCount),
+        errorMessage: Schema.OptionFromOptionalKey(Schema.String),
+      }),
+    ),
+  }),
+);
 
 const toCount = (maybeCount: Option.Option<number | string>): number =>
   Option.getOrElse(Option.filter(Option.map(maybeCount, Number), Number.isFinite), () => 0);
 
 /** Fails if an OTLP HTTP 2xx response reports any rejected data points or log records in `partialSuccess`. */
-export function checkOtlpPartialSuccess(
-  responseText: string,
-  signal: "metrics" | "logs",
-): Effect.Effect<void, MapleFailure> {
+export function checkOtlpPartialSuccess(responseText: string, signal: "metrics" | "logs"): Effect.Effect<void, MapleFailure> {
   if (responseText.trim() === "") return Effect.void;
   const maybePartial = Option.flatMap(Schema.decodeUnknownOption(OtlpPartialSuccessResponse)(responseText), ({ partialSuccess }) => partialSuccess);
   if (Option.isNone(maybePartial)) return Effect.void;
   const partial = maybePartial.value;
-  const rejected = signal === "metrics"
-    ? toCount(partial.rejectedDataPoints)
-    : toCount(partial.rejectedLogRecords);
+  const rejected = signal === "metrics" ? toCount(partial.rejectedDataPoints) : toCount(partial.rejectedLogRecords);
   if (rejected > 0) {
-    const detail = Option.match(Option.filter(partial.errorMessage, (message) => message.trim() !== ""), { onNone: () => "", onSome: (message) => `: ${message}` });
+    const detail = Option.match(
+      Option.filter(partial.errorMessage, (message) => message.trim() !== ""),
+      { onNone: () => "", onSome: (message) => `: ${message}` },
+    );
     const noun = signal === "metrics" ? "metric data point(s)" : "log record(s)";
     return Effect.fail(mapleFailed(`Maple rejected ${rejected} ${noun}${detail}`));
   }

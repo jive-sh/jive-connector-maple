@@ -23,14 +23,14 @@ export function decoded<S extends Schema.Top & { readonly DecodingServices: neve
 }
 
 /** Formats an unexpected HTTP status from Maple without leaking raw headers or credentials. */
-export function unexpected(
-  { answer, doing }: { readonly answer: MapleAnswer; readonly doing: string },
-  maybeCode = Option.none<RefusalCode>(),
-): MapleFailure {
-  const retry = Option.match(Option.filter(answer.maybeRetryAfter, () => answer.status === 429), {
-    onNone: () => "",
-    onSome: (seconds) => ` (retry after ${seconds}s)`,
-  });
+export function unexpected({ answer, doing }: { readonly answer: MapleAnswer; readonly doing: string }, maybeCode = Option.none<RefusalCode>()): MapleFailure {
+  const retry = Option.match(
+    Option.filter(answer.maybeRetryAfter, () => answer.status === 429),
+    {
+      onNone: () => "",
+      onSome: (seconds) => ` (retry after ${seconds}s)`,
+    },
+  );
   return new MapleFailure({
     message: `${doing}: Maple answered HTTP ${answer.status}${retry}`,
     maybeCode,

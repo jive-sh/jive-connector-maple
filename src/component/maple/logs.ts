@@ -4,35 +4,38 @@ import { decoded, succeeded, unexpected } from "./answers";
 import { partOf, sourceSecretOf, type AnswerOf, type CallOf } from "./call";
 import { mapleFailed, type MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
-import {
-  LOG_SEVERITY_TO_OTLP,
-  buildOtlpLogsPayload,
-  checkOtlpPartialSuccess,
-  otlpSeverityToLogSeverity,
-} from "./otlp";
+import { LOG_SEVERITY_TO_OTLP, buildOtlpLogsPayload, checkOtlpPartialSuccess, otlpSeverityToLogSeverity } from "./otlp";
 
 const STREAM_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_LIMIT = 100;
 
-const V2LogBreakdownResponse = Schema.fromJsonString(Schema.Struct({
-  data: Schema.Array(Schema.Struct({
-    name: Schema.String,
-    value: Schema.Number,
-  })),
-}));
+const V2LogBreakdownResponse = Schema.fromJsonString(
+  Schema.Struct({
+    data: Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        value: Schema.Number,
+      }),
+    ),
+  }),
+);
 
-const V2LogSearchResponse = Schema.fromJsonString(Schema.Struct({
-  data: Schema.Array(Schema.Struct({
-    timestamp: Schema.String,
-    severity_text: Schema.String,
-    severity_number: Schema.Number,
-    service_name: Schema.String,
-    body: Schema.String,
-    log_attributes: Schema.OptionFromOptionalKey(Schema.Record(Schema.String, Schema.String)),
-    resource_attributes: Schema.OptionFromOptionalKey(Schema.Record(Schema.String, Schema.String)),
-  })),
-  next_cursor: Schema.OptionFromOptionalNullOr(Schema.String),
-}));
+const V2LogSearchResponse = Schema.fromJsonString(
+  Schema.Struct({
+    data: Schema.Array(
+      Schema.Struct({
+        timestamp: Schema.String,
+        severity_text: Schema.String,
+        severity_number: Schema.Number,
+        service_name: Schema.String,
+        body: Schema.String,
+        log_attributes: Schema.OptionFromOptionalKey(Schema.Record(Schema.String, Schema.String)),
+        resource_attributes: Schema.OptionFromOptionalKey(Schema.Record(Schema.String, Schema.String)),
+      }),
+    ),
+    next_cursor: Schema.OptionFromOptionalNullOr(Schema.String),
+  }),
+);
 
 const encodeCursor = Schema.encodeSync(Schema.Struct({ cursor: Schema.OptionFromNullOr(Schema.String) }));
 

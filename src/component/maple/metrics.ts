@@ -19,20 +19,28 @@ const V2MetricEntry = Schema.Struct({
 });
 const encodeUnit = Schema.encodeSync(Schema.Struct({ unit: Schema.OptionFromNullOr(Schema.String) }));
 
-const V2MetricListResponse = Schema.fromJsonString(Schema.Struct({
-  data: Schema.Array(V2MetricEntry),
-  ...PAGE_FIELDS,
-}));
+const V2MetricListResponse = Schema.fromJsonString(
+  Schema.Struct({
+    data: Schema.Array(V2MetricEntry),
+    ...PAGE_FIELDS,
+  }),
+);
 
-const V2MetricTimeseriesResponse = Schema.fromJsonString(Schema.Struct({
-  series: Schema.Array(Schema.Struct({
-    group: Schema.OptionFromNullOr(Schema.String),
-    points: Schema.Array(Schema.Struct({
-      timestamp: Schema.String,
-      value: Schema.Number,
-    })),
-  })),
-}));
+const V2MetricTimeseriesResponse = Schema.fromJsonString(
+  Schema.Struct({
+    series: Schema.Array(
+      Schema.Struct({
+        group: Schema.OptionFromNullOr(Schema.String),
+        points: Schema.Array(
+          Schema.Struct({
+            timestamp: Schema.String,
+            value: Schema.Number,
+          }),
+        ),
+      }),
+    ),
+  }),
+);
 
 export type MapleMetricType = "sum" | "gauge" | "histogram" | "exponential_histogram";
 

@@ -24,7 +24,10 @@ export const partOf = (parts: Readonly<Record<string, string>>, name: "namespace
 
 /** The managed OTLP source's secret, which ingest is authenticated with. */
 export const sourceSecretOf = ({ maybeSourceSecret }: MapleToken): Effect.Effect<string, MapleFailure> =>
-  Option.match(Option.filter(maybeSourceSecret, (secret) => secret !== ""), {
-    onNone: () => Effect.fail(mapleFailed("This Maple connection has no managed OTLP source secret; reconnect with metric or log ingest enabled.")),
-    onSome: (secret) => Effect.succeed(secret),
-  });
+  Option.match(
+    Option.filter(maybeSourceSecret, (secret) => secret !== ""),
+    {
+      onNone: () => Effect.fail(mapleFailed("This Maple connection has no managed OTLP source secret; reconnect with metric or log ingest enabled.")),
+      onSome: (secret) => Effect.succeed(secret),
+    },
+  );

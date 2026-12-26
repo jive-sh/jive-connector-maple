@@ -21,70 +21,83 @@ const EMPTY_TOKEN: MapleToken = {
   maybeSourceSecret: Option.none(),
 };
 
-const ConnectBlob = Schema.fromJsonString(Schema.Struct({
-  deviceCode: Schema.NonEmptyString,
-  region: Schema.OptionFromOptionalKey(Schema.Literals(["us", "eu"])),
-}));
+const ConnectBlob = Schema.fromJsonString(
+  Schema.Struct({
+    deviceCode: Schema.NonEmptyString,
+    region: Schema.OptionFromOptionalKey(Schema.Literals(["us", "eu"])),
+  }),
+);
 
-const StoredToken = Schema.fromJsonString(Schema.Struct({
-  region: Schema.Literals(["us", "eu"]),
-  apiKey: Schema.String,
-  maybeSourceId: Schema.OptionFromNullOr(Schema.String),
-  maybeSourceSecret: Schema.OptionFromNullOr(Schema.String),
-}).pipe(Schema.encodeKeys({ maybeSourceId: "sourceId", maybeSourceSecret: "sourceSecret" })));
+const StoredToken = Schema.fromJsonString(
+  Schema.Struct({
+    region: Schema.Literals(["us", "eu"]),
+    apiKey: Schema.String,
+    maybeSourceId: Schema.OptionFromNullOr(Schema.String),
+    maybeSourceSecret: Schema.OptionFromNullOr(Schema.String),
+  }).pipe(Schema.encodeKeys({ maybeSourceId: "sourceId", maybeSourceSecret: "sourceSecret" })),
+);
 
 /** CamelCase response of `POST /api/auth/cli/device`. */
-const DeviceStartResponse = Schema.fromJsonString(Schema.Struct({
-  deviceCode: Schema.String,
-  userCode: Schema.String,
-  verificationUri: Schema.String,
-  verificationUriComplete: Schema.OptionFromOptionalNullOr(Schema.String),
-  expiresIn: Schema.Number,
-  interval: Schema.OptionFromOptionalKey(Schema.Number),
-}));
-
-/** CamelCase HTTP 200 response of `POST /api/auth/cli/device/token`. */
-const DevicePollResponse = Schema.fromJsonString(Schema.Union([
+const DeviceStartResponse = Schema.fromJsonString(
   Schema.Struct({
-    status: Schema.Literal("pending"),
+    deviceCode: Schema.String,
+    userCode: Schema.String,
+    verificationUri: Schema.String,
+    verificationUriComplete: Schema.OptionFromOptionalNullOr(Schema.String),
+    expiresIn: Schema.Number,
     interval: Schema.OptionFromOptionalKey(Schema.Number),
   }),
-  Schema.Struct({
-    status: Schema.Literal("complete"),
-    token: Schema.NonEmptyString,
-    orgId: Schema.String,
-    userId: Schema.String,
-  }),
-  Schema.Struct({ status: Schema.Literal("denied") }),
-  Schema.Struct({ status: Schema.Literal("expired") }),
-]));
+);
+
+/** CamelCase HTTP 200 response of `POST /api/auth/cli/device/token`. */
+const DevicePollResponse = Schema.fromJsonString(
+  Schema.Union([
+    Schema.Struct({
+      status: Schema.Literal("pending"),
+      interval: Schema.OptionFromOptionalKey(Schema.Number),
+    }),
+    Schema.Struct({
+      status: Schema.Literal("complete"),
+      token: Schema.NonEmptyString,
+      orgId: Schema.String,
+      userId: Schema.String,
+    }),
+    Schema.Struct({ status: Schema.Literal("denied") }),
+    Schema.Struct({ status: Schema.Literal("expired") }),
+  ]),
+);
 
 /** CamelCase response of `GET /api/auth/session`. */
-const SessionResponse = Schema.fromJsonString(Schema.Struct({
-  orgId: Schema.String,
-  userId: Schema.String,
-  roles: Schema.Array(Schema.String),
-  permissions: Schema.Array(Schema.String),
-  namespaces: Schema.OptionFromOptionalNullOr(Schema.Array(Schema.String)),
-  authMode: Schema.OptionFromOptionalKey(Schema.String),
-  scopes: Schema.OptionFromOptionalNullOr(Schema.Array(Schema.String)),
-}));
+const SessionResponse = Schema.fromJsonString(
+  Schema.Struct({
+    orgId: Schema.String,
+    userId: Schema.String,
+    roles: Schema.Array(Schema.String),
+    permissions: Schema.Array(Schema.String),
+    namespaces: Schema.OptionFromOptionalNullOr(Schema.Array(Schema.String)),
+    authMode: Schema.OptionFromOptionalKey(Schema.String),
+    scopes: Schema.OptionFromOptionalNullOr(Schema.Array(Schema.String)),
+  }),
+);
 
 /** Snake_case response of `GET /v2/organization`. */
-const OrganizationResponse = Schema.fromJsonString(Schema.Struct({
-  id: Schema.NonEmptyString,
-  name: Schema.OptionFromOptionalNullOr(Schema.String),
-  slug: Schema.OptionFromOptionalNullOr(Schema.String),
-}));
+const OrganizationResponse = Schema.fromJsonString(
+  Schema.Struct({
+    id: Schema.NonEmptyString,
+    name: Schema.OptionFromOptionalNullOr(Schema.String),
+    slug: Schema.OptionFromOptionalNullOr(Schema.String),
+  }),
+);
 
 /** Snake_case response of `POST /v2/sources`. */
-const CreatedSourceResponse = Schema.fromJsonString(Schema.Struct({
-  id: Schema.NonEmptyString,
-  secret: Schema.NonEmptyString,
-}));
+const CreatedSourceResponse = Schema.fromJsonString(
+  Schema.Struct({
+    id: Schema.NonEmptyString,
+    secret: Schema.NonEmptyString,
+  }),
+);
 
-export const blobOfDeviceSignIn = (input: { readonly deviceCode: string; readonly region: MapleRegion }): string =>
-  JSON.stringify(input);
+export const blobOfDeviceSignIn = (input: { readonly deviceCode: string; readonly region: MapleRegion }): string => JSON.stringify(input);
 
 export const regionOfBlob = (blob: string, fallback: MapleRegion): MapleRegion => {
   const maybeAsked = Option.flatMap(Schema.decodeUnknownOption(ConnectBlob)(blob), ({ region }) => region);
@@ -115,10 +128,14 @@ export function* startDevice(): Effect.fn.Return<DeviceCodeGrant, MapleFailure, 
   const grant = yield* decoded({ schema: DeviceStartResponse, answer, doing }, Option.some("mapleUnusable"));
   const interval = Option.getOrElse(grant.interval, () => DEVICE_INTERVAL_SECONDS);
   if (
-    !DEVICE_CODE_PATTERN.test(grant.deviceCode)
-    || !USER_CODE_PATTERN.test(grant.userCode)
-    || !Number.isSafeInteger(interval) || interval < 1 || interval > 900
-    || !Number.isSafeInteger(grant.expiresIn) || grant.expiresIn < 1 || grant.expiresIn > LONGEST_DEVICE_SECONDS
+    !DEVICE_CODE_PATTERN.test(grant.deviceCode) ||
+    !USER_CODE_PATTERN.test(grant.userCode) ||
+    !Number.isSafeInteger(interval) ||
+    interval < 1 ||
+    interval > 900 ||
+    !Number.isSafeInteger(grant.expiresIn) ||
+    grant.expiresIn < 1 ||
+    grant.expiresIn > LONGEST_DEVICE_SECONDS
   ) {
     return yield* mapleFailed("Maple returned an invalid device sign-in", Option.some("mapleUnusable"));
   }
@@ -175,11 +192,15 @@ export function* exchange({
   readonly blob: string;
   readonly requested: ReadonlyArray<RequestedResource>;
   readonly defaultRegion: MapleRegion;
-}): Effect.fn.Return<{
-  readonly credential: { readonly blob: string; readonly maybeExpiresAt: Option.Option<number>; readonly refreshable: false };
-  readonly account: { readonly id: string; readonly name: string };
-  readonly covers: ReadonlyArray<RequestedResource>;
-}, MapleFailure, MapleHttp> {
+}): Effect.fn.Return<
+  {
+    readonly credential: { readonly blob: string; readonly maybeExpiresAt: Option.Option<number>; readonly refreshable: false };
+    readonly account: { readonly id: string; readonly name: string };
+    readonly covers: ReadonlyArray<RequestedResource>;
+  },
+  MapleFailure,
+  MapleHttp
+> {
   const maybeBrought = Schema.decodeUnknownOption(ConnectBlob)(blob);
   if (Option.isNone(maybeBrought)) {
     return yield* refusal("notASignIn");
@@ -198,11 +219,14 @@ export function* exchange({
   if (!succeeded(pollAnswer)) {
     return yield* unexpected({ answer: pollAnswer, doing: "polling Maple sign-in" }, Option.some("signInRefused"));
   }
-  const poll = yield* decoded({
-    schema: DevicePollResponse,
-    answer: pollAnswer,
-    doing: "polling Maple sign-in",
-  }, Option.some("mapleUnusable"));
+  const poll = yield* decoded(
+    {
+      schema: DevicePollResponse,
+      answer: pollAnswer,
+      doing: "polling Maple sign-in",
+    },
+    Option.some("mapleUnusable"),
+  );
   if (poll.status === "pending") return yield* refusal("pending");
   if (poll.status === "denied") return yield* refusal("denied");
   if (poll.status === "expired") return yield* refusal("expired");
@@ -224,11 +248,14 @@ export function* exchange({
     if (!succeeded(sessionAnswer)) {
       return yield* unexpected({ answer: sessionAnswer, doing: "checking the Maple session" }, Option.some("signInRefused"));
     }
-    const session = yield* decoded({
-      schema: SessionResponse,
-      answer: sessionAnswer,
-      doing: "checking the Maple session",
-    }, Option.some("mapleUnusable"));
+    const session = yield* decoded(
+      {
+        schema: SessionResponse,
+        answer: sessionAnswer,
+        doing: "checking the Maple session",
+      },
+      Option.some("mapleUnusable"),
+    );
     if (Option.isSome(session.namespaces)) {
       return yield* refusal("namespaceLimited");
     }
@@ -263,11 +290,14 @@ export function* exchange({
       if (!succeeded(sourceAnswer)) {
         return yield* unexpected({ answer: sourceAnswer, doing: "creating the Maple OTLP source" }, Option.some("sourceCreationFailed"));
       }
-      const created = yield* decoded({
-        schema: CreatedSourceResponse,
-        answer: sourceAnswer,
-        doing: "creating the Maple OTLP source",
-      }, Option.some("sourceCreationFailed"));
+      const created = yield* decoded(
+        {
+          schema: CreatedSourceResponse,
+          answer: sourceAnswer,
+          doing: "creating the Maple OTLP source",
+        },
+        Option.some("sourceCreationFailed"),
+      );
       maybeCreatedSourceId = Option.some(created.id);
       maybeSourceSecret = Option.some(created.secret);
     }
@@ -278,11 +308,14 @@ export function* exchange({
     if (!succeeded(orgAnswer)) {
       return yield* unexpected({ answer: orgAnswer, doing: "reading the Maple organization" }, Option.some("organizationFailed"));
     }
-    const org = yield* decoded({
-      schema: OrganizationResponse,
-      answer: orgAnswer,
-      doing: "reading the Maple organization",
-    }, Option.some("organizationFailed"));
+    const org = yield* decoded(
+      {
+        schema: OrganizationResponse,
+        answer: orgAnswer,
+        doing: "reading the Maple organization",
+      },
+      Option.some("organizationFailed"),
+    );
     const isWritten = (text: string): boolean => text.trim() !== "";
     const accountName = pipe(
       Option.filter(org.name, isWritten),

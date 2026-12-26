@@ -12,8 +12,7 @@ import { blobOfDeviceSignIn } from "./maple/signIn";
 const SLOW_DOWN_MS = 5_000;
 /** Reach granted to a Maple device sign-in: all namespaces of the organization that started it. */
 const REACH_EVERYTHING = "*";
-const ONLY_THE_STARTING_ORGANIZATION =
-  "A Maple sign-in serves only the organization that started it, with all namespaces";
+const ONLY_THE_STARTING_ORGANIZATION = "A Maple sign-in serves only the organization that started it, with all namespaces";
 const connectingFailed = (reason: string): string => `connecting failed: ${reason}`;
 
 /**
@@ -46,14 +45,13 @@ export const { start, poll, present, reserve, cancelStart, activate, claim, fini
     };
   },
   approve: async (ctx, { organization, uses, deviceCode, requested }): Promise<DeviceSignInAttempt> => {
-    const servesOnlyItself = uses.length === 1 && uses.every((use) =>
-      use.organization === organization && use.reach.length === 1 && use.reach.every((namespace) => namespace === REACH_EVERYTHING));
+    const servesOnlyItself =
+      uses.length === 1 &&
+      uses.every((use) => use.organization === organization && use.reach.length === 1 && use.reach.every((namespace) => namespace === REACH_EVERYTHING));
     if (!servesOnlyItself) {
       return { status: "refused", reason: ONLY_THE_STARTING_ORGANIZATION };
     }
-    const blob = deviceCode.startsWith("{")
-      ? deviceCode
-      : blobOfDeviceSignIn({ deviceCode, region: configuredMapleRegion() });
+    const blob = deviceCode.startsWith("{") ? deviceCode : blobOfDeviceSignIn({ deviceCode, region: configuredMapleRegion() });
     const answer = await ctx.runAction(api.connection.connect, {
       organization,
       reach: [REACH_EVERYTHING],
@@ -65,9 +63,8 @@ export const { start, poll, present, reserve, cancelStart, activate, claim, fini
         status: "connected",
         account: answer.account.name,
         maybeConnectionId: Option.some(answer.connection),
-        maybePreviousNotEnded: "previousNotEnded" in answer && typeof answer.previousNotEnded === "string"
-          ? Option.some(answer.previousNotEnded)
-          : Option.none(),
+        maybePreviousNotEnded:
+          "previousNotEnded" in answer && typeof answer.previousNotEnded === "string" ? Option.some(answer.previousNotEnded) : Option.none(),
       };
     }
     switch (answer.reason) {

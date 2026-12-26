@@ -43,4 +43,4 @@ export const refusal = (code: RefusalCode): MapleFailure => mapleFailed(REFUSALS
 export const toSystemFailure = ({ message, maybeCode }: MapleFailure): SystemFailure => ({ _tag: "SystemFailure", message, maybeCode });
 
 /** The failure of a connection's own call: a refused API key is an expired sign-in. */
-export const toSystemError = (error: MapleFailure): SystemError => error.signInExpired ? signInExpired : toSystemFailure(error);
+export const toSystemError = (error: MapleFailure): SystemError => (error.signInExpired ? signInExpired : toSystemFailure(error));

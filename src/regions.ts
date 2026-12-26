@@ -22,10 +22,7 @@ export const MAPLE_REGIONS: Readonly<Record<MapleRegion, MapleAddresses>> = {
 };
 
 /** Approved Maple dashboard origins for `defineDeviceSignIn` across US and EU regions. */
-export const MAPLE_ORIGINS: ReadonlyArray<string> = [
-  MAPLE_REGIONS.us.app,
-  MAPLE_REGIONS.eu.app,
-];
+export const MAPLE_ORIGINS: ReadonlyArray<string> = [MAPLE_REGIONS.us.app, MAPLE_REGIONS.eu.app];
 
 export const DEFAULT_MAPLE_REGION: MapleRegion = "us";
 
@@ -40,10 +37,7 @@ export function parseMapleRegion(maybeRaw: Option.Option<string>): Option.Option
 
 /** Resolves a configured Maple region, defaulting to `"us"` when unset or blank. */
 export function resolveMapleRegion(maybeRaw: Option.Option<string>): MapleRegion {
-  return Option.getOrThrowWith(
-    parseMapleRegion(maybeRaw),
-    () => new Error(`MAPLE_REGION must be "us" or "eu", got "${Option.getOrElse(maybeRaw, () => "")}"`),
-  );
+  return Option.getOrThrowWith(parseMapleRegion(maybeRaw), () => new Error(`MAPLE_REGION must be "us" or "eu", got "${Option.getOrElse(maybeRaw, () => "")}"`));
 }
 
 /** Removes any trailing slash so path joining never produces double slashes. */

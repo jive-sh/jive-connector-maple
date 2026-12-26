@@ -18,15 +18,12 @@ export const {
   configurePasskeySigner,
   passkeySignerOf,
 } = connector.connection;
-export const completeSetupStep: typeof connector.connection.completeSetupStep =
-  connector.connection.completeSetupStep;
+export const completeSetupStep: typeof connector.connection.completeSetupStep = connector.connection.completeSetupStep;
 export const request: typeof connector.connection.request = connector.connection.request;
 export const store: typeof connector.connection.store = connector.connection.store;
 export const ofOrganization: typeof connector.connection.ofOrganization = connector.connection.ofOrganization;
-export const activateAdditionalAccounts: typeof connector.connection.activateAdditionalAccounts =
-  connector.connection.activateAdditionalAccounts;
-export const additionalAccountsActive: typeof connector.connection.additionalAccountsActive =
-  connector.connection.additionalAccountsActive;
+export const activateAdditionalAccounts: typeof connector.connection.activateAdditionalAccounts = connector.connection.activateAdditionalAccounts;
+export const additionalAccountsActive: typeof connector.connection.additionalAccountsActive = connector.connection.additionalAccountsActive;
 export const exportSealed: typeof connector.connection.exportSealed = connector.connection.exportSealed;
 export const importSealed: typeof connector.connection.importSealed = connector.connection.importSealed;
 export const connect: typeof connector.connection.connect = connector.connection.connect;

@@ -32,17 +32,27 @@ const DAY = 24 * HOUR;
 
 type Args = Record<string, unknown>;
 
-const reader = <S extends Schema.ConstraintDecoder<unknown>>(shape: S) => (answer: unknown): S["Type"] => Schema.decodeUnknownSync(shape)(answer);
+const reader =
+  <S extends Schema.ConstraintDecoder<unknown>>(shape: S) =>
+  (answer: unknown): S["Type"] =>
+    Schema.decodeUnknownSync(shape)(answer);
 /** The first item, or a failure that says there is none. */
 const first = <A>(list: ReadonlyArray<A>): A => Option.getOrThrow(Arr.head(list));
 const last = <A>(list: ReadonlyArray<A>): A => Option.getOrThrow(Arr.last(list));
 /** The id of the connection a sign-in answered with; throws for a refusal, naming it. */
 const connectedAs = (answer: unknown): string => reader(Schema.Struct({ status: Schema.Literal("connected"), connection: Schema.String }))(answer).connection;
 const startedAs = (answer: unknown): string => reader(Schema.Struct({ status: Schema.Literal("started"), requestId: Schema.String }))(answer).requestId;
-const monitorIn = (answer: unknown) => reader(Schema.Struct({ status: Schema.Literal("ready"), resource: Schema.Struct({ id: Schema.String, immutableId: Schema.String }) }))(answer).resource;
+const monitorIn = (answer: unknown) =>
+  reader(Schema.Struct({ status: Schema.Literal("ready"), resource: Schema.Struct({ id: Schema.String, immutableId: Schema.String }) }))(answer).resource;
 const accountsIn = reader(Schema.Array(Schema.Struct({ connection: Schema.String, status: Schema.Unknown })));
-const text = (body: string, status = 200) => () => new Response(body, { status, headers: { "content-type": "application/json" } });
-const answering = (body: unknown, status = 200) => () => Response.json(body, { status });
+const text =
+  (body: string, status = 200) =>
+  () =>
+    new Response(body, { status, headers: { "content-type": "application/json" } });
+const answering =
+  (body: unknown, status = 200) =>
+  () =>
+    Response.json(body, { status });
 
 let maple = new FakeMaple();
 let t: TestConvex<typeof schema>;
@@ -68,15 +78,17 @@ const deletedSources = () => maple.seen.filter(({ method, path }) => method === 
 
 const useConnection = async (requested: ReadonlyArray<Args> = ALL_RESOURCES) => {
   connection = connectedAs(await connect(requested));
-  await allow([
-    { resourceType: "metric", instance: "*", permission: "read" },
-    { resourceType: "metric", instance: "*", permission: "ingest" },
-    { resourceType: "metric", instance: "prod", permission: "ingest" },
-    { resourceType: "monitor", instance: "*", permission: "read" },
-    { resourceType: "monitor", instance: "*", permission: "write" },
-    { resourceType: "log", instance: "*", permission: "read" },
-    { resourceType: "log", instance: "*", permission: "ingest" },
-  ].filter(({ resourceType }) => requested.some((one) => one["resourceType"] === resourceType)));
+  await allow(
+    [
+      { resourceType: "metric", instance: "*", permission: "read" },
+      { resourceType: "metric", instance: "*", permission: "ingest" },
+      { resourceType: "metric", instance: "prod", permission: "ingest" },
+      { resourceType: "monitor", instance: "*", permission: "read" },
+      { resourceType: "monitor", instance: "*", permission: "write" },
+      { resourceType: "log", instance: "*", permission: "read" },
+      { resourceType: "log", instance: "*", permission: "ingest" },
+    ].filter(({ resourceType }) => requested.some((one) => one["resourceType"] === resourceType)),
+  );
   maple.seen = [];
 };
 
@@ -92,21 +104,32 @@ beforeEach(async () => {
 });
 afterAll(async () => {
   await maple.stop();
-  for (const { name, maybeValue } of before) if (Option.isNone(maybeValue)) delete process.env[name]; else process.env[name] = maybeValue.value;
+  for (const { name, maybeValue } of before)
+    if (Option.isNone(maybeValue)) delete process.env[name];
+    else process.env[name] = maybeValue.value;
 });
 
 describe("the connection", () => {
   test("describes the observability provider: metric, monitor and log", async () => {
     const operations = Schema.Array(Schema.Struct({ name: Schema.String }));
-    const providers = reader(Schema.Array(Schema.Struct({ provider: Schema.String, resourceTypes: Schema.Array(Schema.Struct({ name: Schema.String, operations })) })))(await query("connection:schema", {}));
-    expect(providers.map(({ provider, resourceTypes }) => ({ provider, types: resourceTypes.map((type) => ({ name: type.name, operations: type.operations.map(({ name }) => name) })) }))).toEqual([{
-      provider: "observability",
-      types: [
-        { name: "metric", operations: ["ingest", "ingestBatch", "query"] },
-        { name: "monitor", operations: ["status", "mute", "unmute"] },
-        { name: "log", operations: ["ingest", "query"] },
-      ],
-    }]);
+    const providers = reader(
+      Schema.Array(Schema.Struct({ provider: Schema.String, resourceTypes: Schema.Array(Schema.Struct({ name: Schema.String, operations })) })),
+    )(await query("connection:schema", {}));
+    expect(
+      providers.map(({ provider, resourceTypes }) => ({
+        provider,
+        types: resourceTypes.map((type) => ({ name: type.name, operations: type.operations.map(({ name }) => name) })),
+      })),
+    ).toEqual([
+      {
+        provider: "observability",
+        types: [
+          { name: "metric", operations: ["ingest", "ingestBatch", "query"] },
+          { name: "monitor", operations: ["status", "mute", "unmute"] },
+          { name: "log", operations: ["ingest", "query"] },
+        ],
+      },
+    ]);
   });
 
   test("gives no job a credential", async () => {
@@ -122,7 +145,9 @@ describe("the connection", () => {
   test("lasts 90 days, under the name of the organization at Maple", async () => {
     const start = Date.now();
     expect(await connect()).toMatchObject({ status: "connected", account: { id: "org_maple_1", name: "Acme Observability" } });
-    const { expiresAt } = first(reader(Schema.Array(Schema.Struct({ expiresAt: Schema.Number })))(await query("connection:forOrganization", { organization: ORG })));
+    const { expiresAt } = first(
+      reader(Schema.Array(Schema.Struct({ expiresAt: Schema.Number })))(await query("connection:forOrganization", { organization: ORG })),
+    );
     expect(expiresAt).toBeGreaterThanOrEqual(start + 90 * DAY);
     expect(expiresAt).toBeLessThanOrEqual(Date.now() + 90 * DAY);
   });
@@ -147,7 +172,9 @@ describe("the connection", () => {
   test("makes no source for monitors alone, and serves nothing else then", async () => {
     await useConnection([MONITOR]);
     expect(maple.sources).toEqual([]);
-    expect(await call("metrics:ingest", { id: "prod/cpu.usage", samples: [{ timestamp: Date.now(), value: 1, kind: "gauge" }] })).toMatchObject({ status: "refused" });
+    expect(await call("metrics:ingest", { id: "prod/cpu.usage", samples: [{ timestamp: Date.now(), value: 1, kind: "gauge" }] })).toMatchObject({
+      status: "refused",
+    });
     expect(maple.seen).toEqual([]);
   });
 
@@ -183,7 +210,10 @@ describe("the connection", () => {
   test("doesn't end while Maple keeps its API key", async () => {
     await useConnection();
     maple.answers.set("DELETE /api/auth/cli/session", answering({}, 500));
-    expect(await run("connection:disconnect", { connection, organization: ORG })).toMatchObject({ status: "refused", reason: expect.stringContaining("ending the Maple CLI session: Maple answered HTTP 500") });
+    expect(await run("connection:disconnect", { connection, organization: ORG })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("ending the Maple CLI session: Maple answered HTTP 500"),
+    });
   });
 });
 
@@ -197,12 +227,32 @@ describe("a sign-in is refused, and what it made is undone,", () => {
   const session = (changes: Json) => answering({ ...new FakeMaple().session, ...changes });
 
   test.each([
-    { name: "before Maple approved it", route: "POST /api/auth/cli/device/token", answer: answering({ status: "pending" }), reason: "Maple is waiting for the person to approve the sign-in" },
+    {
+      name: "before Maple approved it",
+      route: "POST /api/auth/cli/device/token",
+      answer: answering({ status: "pending" }),
+      reason: "Maple is waiting for the person to approve the sign-in",
+    },
     { name: "when asked too often", route: "POST /api/auth/cli/device/token", answer: answering({}, 429), reason: "Maple asked for a longer polling interval" },
-    { name: "when declined", route: "POST /api/auth/cli/device/token", answer: answering({ status: "denied" }), reason: "the sign-in was declined on Maple's page" },
-    { name: "when its code expired", route: "POST /api/auth/cli/device/token", answer: answering({ status: "expired" }), reason: "the Maple sign-in code expired" },
+    {
+      name: "when declined",
+      route: "POST /api/auth/cli/device/token",
+      answer: answering({ status: "denied" }),
+      reason: "the sign-in was declined on Maple's page",
+    },
+    {
+      name: "when its code expired",
+      route: "POST /api/auth/cli/device/token",
+      answer: answering({ status: "expired" }),
+      reason: "the Maple sign-in code expired",
+    },
     { name: "when Maple refuses the code", route: "POST /api/auth/cli/device/token", answer: answering({ error: API_KEY }, 400), reason: REFUSED },
-    { name: "without a token", route: "POST /api/auth/cli/device/token", answer: answering({ status: "complete", token: "", orgId: "o", userId: "u" }), reason: UNUSABLE },
+    {
+      name: "without a token",
+      route: "POST /api/auth/cli/device/token",
+      answer: answering({ status: "complete", token: "", orgId: "o", userId: "u" }),
+      reason: UNUSABLE,
+    },
     { name: "when the token's answer can't be read", route: "POST /api/auth/cli/device/token", answer: text(API_KEY), reason: UNUSABLE },
   ])("$name", async ({ route, answer, reason }) => {
     maple.answers.set(route, answer);
@@ -215,12 +265,36 @@ describe("a sign-in is refused, and what it made is undone,", () => {
     { name: "when its session can't be read", route: "GET /api/auth/session", answer: text("[]"), reason: UNUSABLE, sources: 0 },
     { name: "for a role limited to namespaces", route: "GET /api/auth/session", answer: session({ namespaces: ["staging"] }), reason: LIMITED, sources: 0 },
     { name: "for a role limited to no namespace", route: "GET /api/auth/session", answer: session({ namespaces: [] }), reason: LIMITED, sources: 0 },
-    { name: "for a role that can't read", route: "GET /api/auth/session", answer: session({ permissions: ["sources:manage", "alerts:manage"] }), reason: LACKING, sources: 0 },
-    { name: "for a role that can't manage sources", route: "GET /api/auth/session", answer: session({ permissions: ["telemetry:read", "alerts:manage"] }), reason: LACKING, sources: 0 },
-    { name: "for a role that can't manage alerts", route: "GET /api/auth/session", answer: session({ permissions: ["telemetry:read", "sources:manage"] }), reason: LACKING, sources: 0 },
+    {
+      name: "for a role that can't read",
+      route: "GET /api/auth/session",
+      answer: session({ permissions: ["sources:manage", "alerts:manage"] }),
+      reason: LACKING,
+      sources: 0,
+    },
+    {
+      name: "for a role that can't manage sources",
+      route: "GET /api/auth/session",
+      answer: session({ permissions: ["telemetry:read", "alerts:manage"] }),
+      reason: LACKING,
+      sources: 0,
+    },
+    {
+      name: "for a role that can't manage alerts",
+      route: "GET /api/auth/session",
+      answer: session({ permissions: ["telemetry:read", "sources:manage"] }),
+      reason: LACKING,
+      sources: 0,
+    },
     { name: "when Maple makes no source", route: "POST /v2/sources", answer: answering({ id: "src_1", secret: "s" }, 403), reason: NO_SOURCE, sources: 0 },
     { name: "when the source has no secret", route: "POST /v2/sources", answer: answering({ id: "src_1", secret: "" }), reason: NO_SOURCE, sources: 0 },
-    { name: "when the organization can't be asked for", route: "GET /v2/organization", answer: answering({ id: "o1" }, 500), reason: NO_ORGANIZATION, sources: 1 },
+    {
+      name: "when the organization can't be asked for",
+      route: "GET /v2/organization",
+      answer: answering({ id: "o1" }, 500),
+      reason: NO_ORGANIZATION,
+      sources: 1,
+    },
     { name: "when the organization has no id", route: "GET /v2/organization", answer: answering({ id: "" }), reason: NO_ORGANIZATION, sources: 1 },
   ])("$name", async ({ route, answer, reason, sources }) => {
     maple.answers.set(route, answer);
@@ -259,7 +333,8 @@ describe("the device sign-in", () => {
   /** Polls once, as if the time to wait had passed. */
   const poll = async (requestId: string, uses: ReadonlyArray<Args> = [{ organization: ORG, reach: ["*"] }]) => {
     await t.run(async ({ db }) => {
-      for (const row of await db.query("deviceSignIns").collect()) if (row.state.status === "waiting") await db.patch(row._id, { state: { ...row.state, pollAt: 0 } });
+      for (const row of await db.query("deviceSignIns").collect())
+        if (row.state.status === "waiting") await db.patch(row._id, { state: { ...row.state, pollAt: 0 } });
     });
     return await run("deviceSignIn:poll", { owner: OWNER, organization: ORG, requestId, uses: [...uses] });
   };
@@ -268,7 +343,10 @@ describe("the device sign-in", () => {
     maple.polls = [{ kind: "pending" }, { kind: "slowDown" }, { kind: "complete", token: API_KEY }];
     const started = await start();
     expect(started).toMatchObject({
-      status: "started", userCode: "MAPLE-4242", verificationUrl: `${APP}/cli/device`, verificationUrlComplete: `${APP}/cli/device?code=MAPLE-4242`,
+      status: "started",
+      userCode: "MAPLE-4242",
+      verificationUrl: `${APP}/cli/device`,
+      verificationUrlComplete: `${APP}/cli/device?code=MAPLE-4242`,
     });
     expect(maple.bodies("POST", "/api/auth/cli/device")).toEqual([{ deviceName: "Jive" }]);
     const requestId = startedAs(started);
@@ -300,13 +378,20 @@ describe("the device sign-in", () => {
   });
 
   test.each([
-    { name: "another organization too", uses: [{ organization: ORG, reach: ["*"] }, { organization: "other", reach: ["*"] }] },
+    {
+      name: "another organization too",
+      uses: [
+        { organization: ORG, reach: ["*"] },
+        { organization: "other", reach: ["*"] },
+      ],
+    },
     { name: "some namespaces alone", uses: [{ organization: ORG, reach: ["prod"] }] },
     { name: "all namespaces and one more", uses: [{ organization: ORG, reach: ["*", "prod"] }] },
     { name: "no namespace", uses: [{ organization: ORG, reach: [] }] },
   ])("doesn't connect for $name", async ({ uses }) => {
     expect(await poll(startedAs(await start()), uses)).toEqual({
-      status: "refused", reason: "A Maple sign-in serves only the organization that started it, with all namespaces",
+      status: "refused",
+      reason: "A Maple sign-in serves only the organization that started it, with all namespaces",
     });
     expect(maple.sent("POST", "/api/auth/cli/device/token")).toEqual([]);
   });
@@ -334,7 +419,10 @@ describe("the device sign-in", () => {
     expect(await start({ inputs: { region: " EU " } })).toMatchObject({ status: "started" });
   });
 
-  test.each([{ inputs: {}, app: "https://app.maple.dev" }, { inputs: { region: "eu" }, app: "https://app.eu.maple.dev" }])("connects to the region it started in, whose pages are on $app", async ({ inputs, app }) => {
+  test.each([
+    { inputs: {}, app: "https://app.maple.dev" },
+    { inputs: { region: "eu" }, app: "https://app.eu.maple.dev" },
+  ])("connects to the region it started in, whose pages are on $app", async ({ inputs, app }) => {
     delete process.env["MAPLE_APP_URL"];
     const connected = await poll(startedAs(await start({ inputs })));
     connection = reader(Schema.Struct({ connectionId: Schema.String }))(connected).connectionId;
@@ -362,7 +450,13 @@ describe("a call to Maple", () => {
   test("is sent with the API key, and an ingest with the source's own secret", async () => {
     await list();
     await ingest();
-    expect(maple.seen.map((request) => ({ authorization: header(request, "authorization"), accept: header(request, "accept"), agent: header(request, "user-agent") }))).toEqual([
+    expect(
+      maple.seen.map((request) => ({
+        authorization: header(request, "authorization"),
+        accept: header(request, "accept"),
+        agent: header(request, "user-agent"),
+      })),
+    ).toEqual([
       { authorization: `Bearer ${API_KEY}`, accept: "application/json", agent: "jive-connector-maple" },
       { authorization: `Bearer ${SOURCE_SECRET}`, accept: "application/json", agent: "jive-connector-maple" },
     ]);
@@ -379,12 +473,32 @@ describe("a call to Maple", () => {
   });
 
   test.each([
-    { name: "a missing scope", answer: answering({ error: { type: "permission_error", code: "insufficient_scope" } }, 403), said: "listing Maple metrics: Maple answered HTTP 403" },
-    { name: "a rate limit", answer: () => Response.json({}, { status: 429, headers: { "retry-after": "5" } }), said: "listing Maple metrics: Maple answered HTTP 429 (retry after 5s)" },
+    {
+      name: "a missing scope",
+      answer: answering({ error: { type: "permission_error", code: "insufficient_scope" } }, 403),
+      said: "listing Maple metrics: Maple answered HTTP 403",
+    },
+    {
+      name: "a rate limit",
+      answer: () => Response.json({}, { status: 429, headers: { "retry-after": "5" } }),
+      said: "listing Maple metrics: Maple answered HTTP 429 (retry after 5s)",
+    },
     { name: "a rate limit that names no time", answer: answering({}, 429), said: "listing Maple metrics: Maple answered HTTP 429" },
-    { name: "an outage", answer: () => Response.json({}, { status: 503, headers: { "retry-after": "5" } }), said: "listing Maple metrics: Maple answered HTTP 503" },
-    { name: "a redirect, which isn't followed", answer: () => Response.redirect(`${maple.address}/elsewhere`), said: "listing Maple metrics: Maple answered HTTP 302" },
-    { name: "an answer that can't be read", answer: answering({ data: "none" }), said: "listing Maple metrics: Maple answered something its API doesn't describe (HTTP 200)" },
+    {
+      name: "an outage",
+      answer: () => Response.json({}, { status: 503, headers: { "retry-after": "5" } }),
+      said: "listing Maple metrics: Maple answered HTTP 503",
+    },
+    {
+      name: "a redirect, which isn't followed",
+      answer: () => Response.redirect(`${maple.address}/elsewhere`),
+      said: "listing Maple metrics: Maple answered HTTP 302",
+    },
+    {
+      name: "an answer that can't be read",
+      answer: answering({ data: "none" }),
+      said: "listing Maple metrics: Maple answered something its API doesn't describe (HTTP 200)",
+    },
   ])("leaves the account connected after $name", async ({ answer, said }) => {
     maple.maybeEveryCall = Option.some(answer);
     expect(await list()).toEqual({ status: "refused", reason: expect.stringMatching(new RegExp(`${said.replaceAll(/[()]/g, "\\$&")}$`)) });
@@ -426,15 +540,19 @@ describe("a call to Maple", () => {
   test("goes to the address without its trailing slashes", async () => {
     process.env["MAPLE_API_URL"] = `${maple.address}//`;
     process.env["MAPLE_APP_URL"] = `${APP}//`;
-    expect(await call("monitors:create", {
-      spec: { namespace: "prod", name: "m", message: "", threshold: 1, operator: "gt", windowSeconds: 60, query: { kind: "raw", expression: "SELECT 1" } },
-    })).toMatchObject({ status: "ready", resource: { url: `${APP}/alerts/rules/alrt_2` } });
+    expect(
+      await call("monitors:create", {
+        spec: { namespace: "prod", name: "m", message: "", threshold: 1, operator: "gt", windowSeconds: 60, query: { kind: "raw", expression: "SELECT 1" } },
+      }),
+    ).toMatchObject({ status: "ready", resource: { url: `${APP}/alerts/rules/alrt_2` } });
   });
 });
 
 /** The next page's cursor, on a page that says whether there is one. */
-const pages = (listOf: (cursor: string) => Json) => ({ query: asked }: { readonly query: Readonly<Record<string, string>> }) =>
-  Response.json(listOf(Option.getOrElse(Option.fromUndefinedOr(asked["cursor"]), () => "first")));
+const pages =
+  (listOf: (cursor: string) => Json) =>
+  ({ query: asked }: { readonly query: Readonly<Record<string, string>> }) =>
+    Response.json(listOf(Option.getOrElse(Option.fromUndefinedOr(asked["cursor"]), () => "first")));
 
 describe("metrics", () => {
   beforeEach(() => useConnection());
@@ -457,8 +575,11 @@ describe("metrics", () => {
     expect(await list()).toEqual({
       status: "listed",
       resources: [
-        resource("http.requests", "counter", '"1"'), resource("http.requests.slow", "histogram", '"ms"'),
-        resource("http.sizes", "histogram", "null"), resource("cpu", "gauge", "null"), resource("odd", "gauge", "null"),
+        resource("http.requests", "counter", '"1"'),
+        resource("http.requests.slow", "histogram", '"ms"'),
+        resource("http.sizes", "histogram", "null"),
+        resource("cpu", "gauge", "null"),
+        resource("odd", "gauge", "null"),
       ],
     });
     expect(spanIn(first(maple.seen).query)).toEqual({ span: 30 * DAY, rest: { service_name: "prod", limit: "100" } });
@@ -466,10 +587,18 @@ describe("metrics", () => {
 
   test("are listed over every page, each once", async () => {
     const entry = (name: string) => ({ name, type: "gauge" });
-    maple.answers.set("GET /v2/metrics", pages((cursor) => cursor === "first"
-      ? { data: [entry("a"), entry("b")], has_more: true, next_cursor: "second" }
-      : { data: [{ ...entry("b"), type: "sum" }, entry("c")], has_more: false, next_cursor: "third" }));
-    expect(await list()).toEqual({ status: "listed", resources: [resource("a", "gauge", "null"), resource("b", "gauge", "null"), resource("c", "gauge", "null")] });
+    maple.answers.set(
+      "GET /v2/metrics",
+      pages((cursor) =>
+        cursor === "first"
+          ? { data: [entry("a"), entry("b")], has_more: true, next_cursor: "second" }
+          : { data: [{ ...entry("b"), type: "sum" }, entry("c")], has_more: false, next_cursor: "third" },
+      ),
+    );
+    expect(await list()).toEqual({
+      status: "listed",
+      resources: [resource("a", "gauge", "null"), resource("b", "gauge", "null"), resource("c", "gauge", "null")],
+    });
     expect(maple.seen.map(({ query: asked }) => Option.fromUndefinedOr(asked["cursor"]))).toEqual([Option.none(), Option.some("second")]);
   });
 
@@ -490,7 +619,10 @@ describe("metrics", () => {
     expect(first(maple.seen).query).toMatchObject({ service_name: "prod", search: "http.requests", limit: "100" });
     expect(await call("metrics:get", { id: "prod/http" })).toEqual({ status: "missing" });
     maple.answers.set("GET /v2/metrics", answering({}, 500));
-    expect(await call("metrics:get", { id: "prod/http" })).toMatchObject({ status: "refused", reason: expect.stringContaining('looking up Maple metric "http": Maple answered HTTP 500') });
+    expect(await call("metrics:get", { id: "prod/http" })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('looking up Maple metric "http": Maple answered HTTP 500'),
+    });
   });
 
   test("are made by ingest alone", async () => {
@@ -503,25 +635,42 @@ describe("metrics", () => {
   });
 
   test("take samples, one metric or many", async () => {
-    expect(await call("metrics:ingest", { id: "prod/http.requests", samples: [{ timestamp: 1_700_000_000_000, value: 5, kind: "counter", attributes: { env: "prod" } }] }))
-      .toEqual({ status: "accepted", count: 1 });
-    expect(await call("metrics:ingestBatch", {
-      id: "prod",
-      metrics: [
-        { name: "a", samples: [{ timestamp: 1_700_000_000_000, value: 1, kind: "gauge" }] },
-        { name: "none", samples: [] },
-        { name: "b", unit: "ms", samples: [{ timestamp: 1_700_000_001_000, value: 2, kind: "histogram" }, { timestamp: 1_700_000_002_000, value: 3, kind: "histogram" }] },
-      ],
-    })).toEqual({ status: "accepted", count: 3 });
+    expect(
+      await call("metrics:ingest", {
+        id: "prod/http.requests",
+        samples: [{ timestamp: 1_700_000_000_000, value: 5, kind: "counter", attributes: { env: "prod" } }],
+      }),
+    ).toEqual({ status: "accepted", count: 1 });
+    expect(
+      await call("metrics:ingestBatch", {
+        id: "prod",
+        metrics: [
+          { name: "a", samples: [{ timestamp: 1_700_000_000_000, value: 1, kind: "gauge" }] },
+          { name: "none", samples: [] },
+          {
+            name: "b",
+            unit: "ms",
+            samples: [
+              { timestamp: 1_700_000_001_000, value: 2, kind: "histogram" },
+              { timestamp: 1_700_000_002_000, value: 3, kind: "histogram" },
+            ],
+          },
+        ],
+      }),
+    ).toEqual({ status: "accepted", count: 3 });
     const sentMetrics = maple.bodies("POST", "/v1/metrics").map((body) => JSON.stringify(body));
-    expect(first(sentMetrics)).toContain('"metrics":[{"name":"http.requests","sum":{"aggregationTemporality":1,"isMonotonic":true,"dataPoints":[{"timeUnixNano":"1700000000000000000","asDouble":5,"attributes":[{"key":"env","value":{"stringValue":"prod"}}]}]}}]');
+    expect(first(sentMetrics)).toContain(
+      '"metrics":[{"name":"http.requests","sum":{"aggregationTemporality":1,"isMonotonic":true,"dataPoints":[{"timeUnixNano":"1700000000000000000","asDouble":5,"attributes":[{"key":"env","value":{"stringValue":"prod"}}]}]}}]',
+    );
     expect(last(sentMetrics)).toContain('"metrics":[{"name":"a","gauge":');
     expect(last(sentMetrics)).toContain('{"name":"b","unit":"ms","histogram":');
     expect(last(sentMetrics)).not.toContain('"none"');
   });
 
   test("take nothing for a namespace that isn't granted by name", async () => {
-    expect(await call("metrics:ingestBatch", { id: "staging", metrics: [{ name: "a", samples: [{ timestamp: 1, value: 1, kind: "gauge" }] }] })).toMatchObject({ status: "refused" });
+    expect(await call("metrics:ingestBatch", { id: "staging", metrics: [{ name: "a", samples: [{ timestamp: 1, value: 1, kind: "gauge" }] }] })).toMatchObject({
+      status: "refused",
+    });
     expect(maple.seen).toEqual([]);
   });
 
@@ -533,39 +682,68 @@ describe("metrics", () => {
 
   test("say when Maple refuses samples, all or some", async () => {
     const samples = [{ timestamp: 1, value: 1, kind: "gauge" }];
-    const both = async () => [await call("metrics:ingest", { id: "prod/a", samples }), await call("metrics:ingestBatch", { id: "prod", metrics: [{ name: "a", samples }] })];
+    const both = async () => [
+      await call("metrics:ingest", { id: "prod/a", samples }),
+      await call("metrics:ingestBatch", { id: "prod", metrics: [{ name: "a", samples }] }),
+    ];
     maple.answers.set("POST /v1/metrics", answering({}, 500));
     expect(await both()).toEqual([
       { status: "refused", reason: expect.stringContaining('ingesting Maple metric "a": Maple answered HTTP 500') },
       { status: "refused", reason: expect.stringContaining("ingesting Maple metric batch: Maple answered HTTP 500") },
     ]);
     maple.answers.set("POST /v1/metrics", answering({ partialSuccess: { rejectedDataPoints: "1", errorMessage: "too old" } }));
-    for (const answer of await both()) expect(answer).toMatchObject({ status: "refused", reason: expect.stringContaining("Maple rejected 1 metric data point(s): too old") });
+    for (const answer of await both())
+      expect(answer).toMatchObject({ status: "refused", reason: expect.stringContaining("Maple rejected 1 metric data point(s): too old") });
   });
 
   test("are queried as a time series, by one attribute at most", async () => {
     maple.metrics = CATALOG;
-    maple.answers.set("POST /v2/metrics/timeseries", text(JSON.stringify({ series: [
-      { group: "/checkout", points: [{ timestamp: "2026-07-15T12:00:00.000Z", value: 15 }, { timestamp: "never", value: 1 }] },
-      { ...wire('{"group":null}'), points: [] },
-    ] })));
+    maple.answers.set(
+      "POST /v2/metrics/timeseries",
+      text(
+        JSON.stringify({
+          series: [
+            {
+              group: "/checkout",
+              points: [
+                { timestamp: "2026-07-15T12:00:00.000Z", value: 15 },
+                { timestamp: "never", value: 1 },
+              ],
+            },
+            { ...wire('{"group":null}'), points: [] },
+          ],
+        }),
+      ),
+    );
     expect(await ask({ stepSeconds: 59.6, groupBy: ["http.route"], filter: {} })).toEqual({
       status: "queried",
-      series: [{ attributes: { "http.route": "/checkout" }, points: [{ timestamp: from, value: 15 }] }, { attributes: {}, points: [] }],
+      series: [
+        { attributes: { "http.route": "/checkout" }, points: [{ timestamp: from, value: 15 }] },
+        { attributes: {}, points: [] },
+      ],
     });
     expect(await ask({ stepSeconds: 0.9, groupBy: [] })).toMatchObject({ series: [{ attributes: { group: "/checkout" } }, { attributes: {} }] });
     const common = {
-      start_time: new Date(from).toISOString(), end_time: new Date(to).toISOString(), aggregation: "sum",
+      start_time: new Date(from).toISOString(),
+      end_time: new Date(to).toISOString(),
+      aggregation: "sum",
       filters: { metric_name: "http.requests", metric_type: "sum", service_name: "prod" },
     };
-    expect(maple.bodies("POST", "/v2/metrics/timeseries")).toEqual([{ ...common, bucket_seconds: 60, group_by: "attribute", group_by_attribute_key: "http.route" }, common]);
+    expect(maple.bodies("POST", "/v2/metrics/timeseries")).toEqual([
+      { ...common, bucket_seconds: 60, group_by: "attribute", group_by_attribute_key: "http.route" },
+      common,
+    ]);
   });
 
   test.each([
     { name: "one it doesn't list", catalog: [], type: "gauge" },
     { name: "one of a type Jive doesn't know", catalog: [{ name: "http.requests", type: "summary", service_name: "prod", unit: "" }], type: "gauge" },
     { name: "a histogram", catalog: [{ name: "http.requests", type: "histogram", service_name: "prod", unit: "" }], type: "histogram" },
-    { name: "an exponential histogram", catalog: [{ name: "http.requests", type: "exponential_histogram", service_name: "prod", unit: "" }], type: "exponential_histogram" },
+    {
+      name: "an exponential histogram",
+      catalog: [{ name: "http.requests", type: "exponential_histogram", service_name: "prod", unit: "" }],
+      type: "exponential_histogram",
+    },
   ])("are queried as the type Maple's catalog says: $type for $name", async ({ catalog, type }) => {
     maple.metrics = catalog;
     expect(await ask()).toEqual({ status: "queried", series: [] });
@@ -574,9 +752,24 @@ describe("metrics", () => {
 
   test("are queried through PromQL with a filter or several attributes", async () => {
     maple.metrics = CATALOG;
-    maple.answers.set("POST /v2/metrics/prometheus/api/v1/query_range", answering({
-      status: "success", data: { resultType: "matrix", result: [{ metric: { http_method: "POST" }, values: [[1752580800, "42.5"], [1752580860, "NaN"]] }] },
-    }));
+    maple.answers.set(
+      "POST /v2/metrics/prometheus/api/v1/query_range",
+      answering({
+        status: "success",
+        data: {
+          resultType: "matrix",
+          result: [
+            {
+              metric: { http_method: "POST" },
+              values: [
+                [1752580800, "42.5"],
+                [1752580860, "NaN"],
+              ],
+            },
+          ],
+        },
+      }),
+    );
     const series = [{ attributes: { http_method: "POST" }, points: [{ timestamp: 1752580800000, value: 42.5 }] }];
     expect(await ask({ stepSeconds: 60.4, filter: { "http.route": '/pay"x' } })).toEqual({ status: "queried", series });
     expect(await ask({ groupBy: ["http.method", "status.code"] })).toEqual({ status: "queried", series });
@@ -595,11 +788,31 @@ describe("metrics", () => {
   });
 
   test.each([
-    { name: "PromQL's error", answer: answering({ status: "error", errorType: "bad_data", error: "too many" }), filter: { a: "b" }, said: "Maple PromQL query failed: too many" },
-    { name: "PromQL's error by its type", answer: answering({ status: "error", errorType: "bad_data" }), filter: { a: "b" }, said: "Maple PromQL query failed: bad_data" },
+    {
+      name: "PromQL's error",
+      answer: answering({ status: "error", errorType: "bad_data", error: "too many" }),
+      filter: { a: "b" },
+      said: "Maple PromQL query failed: too many",
+    },
+    {
+      name: "PromQL's error by its type",
+      answer: answering({ status: "error", errorType: "bad_data" }),
+      filter: { a: "b" },
+      said: "Maple PromQL query failed: bad_data",
+    },
     { name: "PromQL's error without a word", answer: answering({ status: "error" }), filter: { a: "b" }, said: "Maple PromQL query failed: unknown error" },
-    { name: "a PromQL answer that can't be read", answer: answering({ status: "success" }), filter: { a: "b" }, said: "querying Maple metrics via PromQL: unexpected response shape" },
-    { name: "a refusal of PromQL", answer: answering({}, 500), filter: { a: "b" }, said: 'querying Maple metric "http.requests" via PromQL: Maple answered HTTP 500' },
+    {
+      name: "a PromQL answer that can't be read",
+      answer: answering({ status: "success" }),
+      filter: { a: "b" },
+      said: "querying Maple metrics via PromQL: unexpected response shape",
+    },
+    {
+      name: "a refusal of PromQL",
+      answer: answering({}, 500),
+      filter: { a: "b" },
+      said: 'querying Maple metric "http.requests" via PromQL: Maple answered HTTP 500',
+    },
     { name: "a refusal of the time series", answer: answering({}, 500), filter: {}, said: 'querying Maple metric "http.requests": Maple answered HTTP 500' },
   ])("say $name", async ({ answer, filter, said }) => {
     maple.answers.set("POST /v2/metrics/timeseries", answer);
@@ -618,7 +831,12 @@ describe("metrics", () => {
 describe("monitors", () => {
   beforeEach(() => useConnection());
   const SPEC = {
-    namespace: "prod", name: "High error count", message: "Errors spiked on /api", threshold: 10, operator: "gt", windowSeconds: 300,
+    namespace: "prod",
+    name: "High error count",
+    message: "Errors spiked on /api",
+    threshold: 10,
+    operator: "gt",
+    windowSeconds: 300,
     query: { kind: "metric", metric: "http.errors", aggregation: "sum", filter: { route: "/api" } },
   };
   const create = (changes: Args = {}) => call("monitors:create", { spec: { ...SPEC, ...changes } });
@@ -641,16 +859,40 @@ describe("monitors", () => {
     expect(created).toEqual({
       status: "ready",
       resource: {
-        ...SPEC, ...wire('{"mutedUntil":null}'), id: `prod/${made.immutableId}`, immutableId: made.immutableId, severity: "warning", enabled: true, state: "noData",
+        ...SPEC,
+        ...wire('{"mutedUntil":null}'),
+        id: `prod/${made.immutableId}`,
+        immutableId: made.immutableId,
+        severity: "warning",
+        enabled: true,
+        state: "noData",
         url: `${APP}/alerts/rules/${made.immutableId}`,
       },
     });
-    expect(maple.bodies("POST", RULES)).toEqual([{
-      name: "High error count", notes: "Errors spiked on /api", enabled: true, severity: "warning", comparator: "gt", threshold: 10, window_minutes: 5,
-      tags: ["ns:prod"], destination_ids: [], signal_type: "builder_query", environments: [],
-      query_builder_draft: { id: "q", name: "A", dataSource: "metrics", metricName: "http.errors", aggregation: "sum", whereClause: 'service.name = "prod" AND attr.route = "/api"' },
-      ...wire('{"raw_query_sql":null,"raw_query_reducer":null}'),
-    }]);
+    expect(maple.bodies("POST", RULES)).toEqual([
+      {
+        name: "High error count",
+        notes: "Errors spiked on /api",
+        enabled: true,
+        severity: "warning",
+        comparator: "gt",
+        threshold: 10,
+        window_minutes: 5,
+        tags: ["ns:prod"],
+        destination_ids: [],
+        signal_type: "builder_query",
+        environments: [],
+        query_builder_draft: {
+          id: "q",
+          name: "A",
+          dataSource: "metrics",
+          metricName: "http.errors",
+          aggregation: "sum",
+          whereClause: 'service.name = "prod" AND attr.route = "/api"',
+        },
+        ...wire('{"raw_query_sql":null,"raw_query_reducer":null}'),
+      },
+    ]);
     expect(await create({ enabled: false, severity: "critical" })).toMatchObject({ resource: { enabled: false, severity: "critical" } });
     expect(last(maple.bodies("POST", RULES))).toMatchObject({ enabled: false, severity: "critical" });
   });
@@ -669,8 +911,16 @@ describe("monitors", () => {
   test.each([
     { name: "a window of part of a minute", changes: { windowSeconds: 90 }, reason: "whole multiple of 60 seconds" },
     { name: "a namespace too long for a tag", changes: { namespace: "a".repeat(30) }, reason: "limited to 32 characters" },
-    { name: "more than five attributes", changes: { query: { kind: "log", search: "", filter: { a: "1", b: "1", c: "1", d: "1", e: "1", f: "1" } } }, reason: "at most 5 attribute filters" },
-    { name: "an attribute Maple can't name", changes: { query: { ...SPEC.query, filter: { "a b": "1" } } }, reason: 'Invalid monitor filter attribute key "a b"' },
+    {
+      name: "more than five attributes",
+      changes: { query: { kind: "log", search: "", filter: { a: "1", b: "1", c: "1", d: "1", e: "1", f: "1" } } },
+      reason: "at most 5 attribute filters",
+    },
+    {
+      name: "an attribute Maple can't name",
+      changes: { query: { ...SPEC.query, filter: { "a b": "1" } } },
+      reason: 'Invalid monitor filter attribute key "a b"',
+    },
     { name: "an attribute's value of two lines", changes: { query: { ...SPEC.query, filter: { a: "1\n2" } } }, reason: "cannot contain newlines" },
     { name: "a search with both quotes", changes: { query: { kind: "log", search: `"'` } }, reason: "both single and double quotes" },
     { name: "an empty expression", changes: { query: { kind: "raw", expression: "  " } }, reason: "must be non-empty" },
@@ -687,13 +937,17 @@ describe("monitors", () => {
 
   test("are read, changed and removed only as the one a grant pins", async () => {
     await useMonitor();
-    const pinned = (immutableId: string) => allow((["read", "write"] as const).map((permission) => ({ resourceType: "monitor", instance: id, permission, immutableId })));
+    const pinned = (immutableId: string) =>
+      allow((["read", "write"] as const).map((permission) => ({ resourceType: "monitor", instance: id, permission, immutableId })));
     await pinned("alrt_other");
     expect(await call("monitors:get", { id })).toEqual({ status: "missing" });
     expect(await call("monitors:update", { id, changes: { threshold: 1 } })).toEqual({ status: "missing" });
     expect(await call("monitors:remove", { id })).toEqual({ status: "missing" });
     for (const [name, args] of Object.entries({ status: {}, mute: { until: soon(), reason: "r" }, unmute: {} })) {
-      expect(await call(`monitors:${name}`, { id, ...args })).toMatchObject({ status: "refused", reason: expect.stringContaining(`Maple monitor "${id}" was not found.`) });
+      expect(await call(`monitors:${name}`, { id, ...args })).toMatchObject({
+        status: "refused",
+        reason: expect.stringContaining(`Maple monitor "${id}" was not found.`),
+      });
     }
     expect(maple.seen).toEqual([]);
     await pinned(rule);
@@ -716,10 +970,17 @@ describe("monitors", () => {
   test("are listed over every page, those of the namespace alone", async () => {
     await useMonitor();
     const kept = Option.getOrThrow(Option.fromUndefinedOr(maple.rules.get(rule)));
-    maple.answers.set(`GET ${RULES}`, pages((cursor) => cursor === "first"
-      ? { data: [kept, { ...kept, id: "alrt_other", tags: ["ns:staging"] }], has_more: true, next_cursor: "second" }
-      : { data: [{ ...kept, id: "alrt_last" }], has_more: false, next_cursor: "third" }));
-    const { resources } = reader(Schema.Struct({ resources: Schema.Array(Schema.Struct({ id: Schema.String })) }))(await call("monitors:list", { parent: { namespace: "prod" } }));
+    maple.answers.set(
+      `GET ${RULES}`,
+      pages((cursor) =>
+        cursor === "first"
+          ? { data: [kept, { ...kept, id: "alrt_other", tags: ["ns:staging"] }], has_more: true, next_cursor: "second" }
+          : { data: [{ ...kept, id: "alrt_last" }], has_more: false, next_cursor: "third" },
+      ),
+    );
+    const { resources } = reader(Schema.Struct({ resources: Schema.Array(Schema.Struct({ id: Schema.String })) }))(
+      await call("monitors:list", { parent: { namespace: "prod" } }),
+    );
     expect(resources.map((one) => one.id)).toEqual([id, "prod/alrt_last"]);
     expect(maple.seen.map(({ query: asked }) => asked)).toEqual([{ limit: "100" }, { limit: "100", cursor: "second" }]);
   });
@@ -732,31 +993,73 @@ describe("monitors", () => {
 
   test.each([
     { name: "one Maple evaluated", kept: '{"last_evaluated_at":"2026-07-15T12:00:00.000Z","notes":null}', read: { state: "ok", message: "" } },
-    { name: "one with a comparison and severity Jive doesn't know", kept: '{"comparator":"eq","severity":"info"}', read: { operator: "gt", severity: "warning" } },
-    { name: "one with an aggregation Jive doesn't know", kept: '{"query_builder_draft":{"dataSource":"metrics","aggregation":"rate"}}', read: { query: { kind: "metric", metric: "", aggregation: "avg" } } },
-    { name: "a search in single quotes", kept: `{"query_builder_draft":{"dataSource":"logs","whereClause":"body contains 'say \\"hi\\"' and Severity = WARN AND attr.a = b"}}`, read: { query: { kind: "log", search: 'say "hi"', severity: "warn", filter: { a: "b" } } } },
-    { name: "a severity Jive doesn't know", kept: `{"query_builder_draft":{"dataSource":"logs","whereClause":"severity = 'ERROR' AND severity = notice AND other = 1"}}`, read: { query: { kind: "log", search: "", severity: "error" } } },
-    { name: "a query on something else", kept: '{"query_builder_draft":{"dataSource":"traces"}}', read: { query: { kind: "raw", expression: "builder_query" } } },
-    { name: "a query without its draft", kept: '{"query_builder_draft":null,"raw_query_sql":"SELECT 1"}', read: { query: { kind: "raw", expression: "SELECT 1" } } },
+    {
+      name: "one with a comparison and severity Jive doesn't know",
+      kept: '{"comparator":"eq","severity":"info"}',
+      read: { operator: "gt", severity: "warning" },
+    },
+    {
+      name: "one with an aggregation Jive doesn't know",
+      kept: '{"query_builder_draft":{"dataSource":"metrics","aggregation":"rate"}}',
+      read: { query: { kind: "metric", metric: "", aggregation: "avg" } },
+    },
+    {
+      name: "a search in single quotes",
+      kept: `{"query_builder_draft":{"dataSource":"logs","whereClause":"body contains 'say \\"hi\\"' and Severity = WARN AND attr.a = b"}}`,
+      read: { query: { kind: "log", search: 'say "hi"', severity: "warn", filter: { a: "b" } } },
+    },
+    {
+      name: "a severity Jive doesn't know",
+      kept: `{"query_builder_draft":{"dataSource":"logs","whereClause":"severity = 'ERROR' AND severity = notice AND other = 1"}}`,
+      read: { query: { kind: "log", search: "", severity: "error" } },
+    },
+    {
+      name: "a query on something else",
+      kept: '{"query_builder_draft":{"dataSource":"traces"}}',
+      read: { query: { kind: "raw", expression: "builder_query" } },
+    },
+    {
+      name: "a query without its draft",
+      kept: '{"query_builder_draft":null,"raw_query_sql":"SELECT 1"}',
+      read: { query: { kind: "raw", expression: "SELECT 1" } },
+    },
     { name: "a kind of query Jive doesn't know", kept: '{"signal_type":"error_rate"}', read: { query: { kind: "raw", expression: "error_rate" } } },
   ])("are read as Maple keeps them: $name", async ({ kept, read }) => {
     await useMonitor(wire(kept));
-    const found = reader(Schema.Struct({ status: Schema.Literal("found"), resource: Schema.Record(Schema.String, Schema.Unknown) }))(await call("monitors:get", { id })).resource;
+    const found = reader(Schema.Struct({ status: Schema.Literal("found"), resource: Schema.Record(Schema.String, Schema.Unknown) }))(
+      await call("monitors:get", { id }),
+    ).resource;
     expect(Object.fromEntries(Object.keys(read).map((field) => [field, found[field]]))).toEqual(read);
   });
 
   test("change only in what is asked", async () => {
     await useMonitor();
-    expect(await call("monitors:update", { id, changes: { threshold: 25, enabled: false, windowSeconds: 600 } })).toMatchObject({ status: "ready", resource: { threshold: 25, enabled: false, windowSeconds: 600, name: "High error count" } });
-    expect(await call("monitors:update", {
-      id, changes: { name: "N", message: "M", severity: "critical", operator: "lte", query: { kind: "raw", expression: "SELECT 1" } },
-    })).toMatchObject({ status: "ready", resource: { name: "N", message: "M", severity: "critical", operator: "lte", query: { kind: "raw", expression: "SELECT 1" } } });
+    expect(await call("monitors:update", { id, changes: { threshold: 25, enabled: false, windowSeconds: 600 } })).toMatchObject({
+      status: "ready",
+      resource: { threshold: 25, enabled: false, windowSeconds: 600, name: "High error count" },
+    });
+    expect(
+      await call("monitors:update", {
+        id,
+        changes: { name: "N", message: "M", severity: "critical", operator: "lte", query: { kind: "raw", expression: "SELECT 1" } },
+      }),
+    ).toMatchObject({
+      status: "ready",
+      resource: { name: "N", message: "M", severity: "critical", operator: "lte", query: { kind: "raw", expression: "SELECT 1" } },
+    });
     expect(await call("monitors:update", { id, changes: {} })).toMatchObject({ status: "ready" });
     expect(maple.bodies("PATCH", `${RULES}/${rule}`)).toEqual([
       { threshold: 25, enabled: false, window_minutes: 10 },
       {
-        name: "N", notes: "M", severity: "critical", comparator: "lte", signal_type: "raw_query", environments: [],
-        raw_query_sql: "SELECT 1", raw_query_reducer: "identity", ...wire('{"query_builder_draft":null}'),
+        name: "N",
+        notes: "M",
+        severity: "critical",
+        comparator: "lte",
+        signal_type: "raw_query",
+        environments: [],
+        raw_query_sql: "SELECT 1",
+        raw_query_reducer: "identity",
+        ...wire('{"query_builder_draft":null}'),
       },
       {},
     ]);
@@ -764,8 +1067,14 @@ describe("monitors", () => {
 
   test("don't change to what Maple can't hold", async () => {
     await useMonitor();
-    expect(await call("monitors:update", { id, changes: { windowSeconds: 90 } })).toMatchObject({ status: "refused", reason: expect.stringContaining("multiple of 60") });
-    expect(await call("monitors:update", { id, changes: { query: { kind: "raw", expression: "" } } })).toMatchObject({ status: "refused", reason: expect.stringContaining("non-empty") });
+    expect(await call("monitors:update", { id, changes: { windowSeconds: 90 } })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("multiple of 60"),
+    });
+    expect(await call("monitors:update", { id, changes: { query: { kind: "raw", expression: "" } } })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("non-empty"),
+    });
     expect(maple.sent("PATCH", `${RULES}/${rule}`)).toEqual([]);
   });
 
@@ -789,17 +1098,29 @@ describe("monitors", () => {
     const incident = (changes: Json) => ({ id: "inc_1", rule_id: rule, status: "open", severity: "critical", ...changes });
     beforeEach(() => useMonitor());
 
-    test.each([
-      { name: "an open critical incident", incidents: '{"status":"open","severity":"critical"}', state: "alert" },
-      { name: "an open warning", incidents: '{"status":"open","severity":"warning"}', state: "warn" },
-      { name: "a resolved incident and a skipped check", incidents: '{"status":"resolved"}', check: '{"status":"skipped","level":null,"skip_reason":"no_data"}', state: "noData" },
-      { name: "a resolved incident and a healthy check", incidents: '{"status":"resolved"}', check: '{"status":"healthy","level":null}', state: "ok" },
-      { name: "a check that broke critically", check: '{"status":"breached","level":"critical"}', state: "alert" },
-      { name: "a check that broke", check: '{"status":"breached","level":"warning"}', state: "warn" },
-      { name: "a check that broke without a level, on a critical monitor", check: '{"status":"breached","level":null}', kept: '{"severity":"critical"}', state: "alert" },
-      { name: "no check yet", state: "noData" },
-      { name: "an evaluation alone", kept: '{"last_evaluated_at":"2026-07-15T12:00:00.000Z"}', state: "ok" },
-    ].map((row) => ({ incidents: "", check: "", kept: "{}", ...row })))("after $name: $state", async ({ incidents, check, kept, state }) => {
+    test.each(
+      [
+        { name: "an open critical incident", incidents: '{"status":"open","severity":"critical"}', state: "alert" },
+        { name: "an open warning", incidents: '{"status":"open","severity":"warning"}', state: "warn" },
+        {
+          name: "a resolved incident and a skipped check",
+          incidents: '{"status":"resolved"}',
+          check: '{"status":"skipped","level":null,"skip_reason":"no_data"}',
+          state: "noData",
+        },
+        { name: "a resolved incident and a healthy check", incidents: '{"status":"resolved"}', check: '{"status":"healthy","level":null}', state: "ok" },
+        { name: "a check that broke critically", check: '{"status":"breached","level":"critical"}', state: "alert" },
+        { name: "a check that broke", check: '{"status":"breached","level":"warning"}', state: "warn" },
+        {
+          name: "a check that broke without a level, on a critical monitor",
+          check: '{"status":"breached","level":null}',
+          kept: '{"severity":"critical"}',
+          state: "alert",
+        },
+        { name: "no check yet", state: "noData" },
+        { name: "an evaluation alone", kept: '{"last_evaluated_at":"2026-07-15T12:00:00.000Z"}', state: "ok" },
+      ].map((row) => ({ incidents: "", check: "", kept: "{}", ...row })),
+    )("after $name: $state", async ({ incidents, check, kept, state }) => {
       maple.incidents = incidents === "" ? [] : [incident(wire(incidents))];
       maple.checks = check === "" ? [] : [wire(check)];
       maple.rules.set(rule, { ...Option.getOrThrow(Option.fromUndefinedOr(maple.rules.get(rule))), ...wire(kept) });
@@ -820,19 +1141,42 @@ describe("monitors", () => {
     });
 
     test.each([
-      { name: "the latest trigger", at: '{"first_triggered_at":"2026-07-15T10:00:00.000Z","last_triggered_at":"2026-07-15T10:15:00.000Z"}', triggered: Option.some("2026-07-15T10:15:00.000Z") },
-      { name: "the first one when that is all there is", at: '{"first_triggered_at":"2026-07-15T10:00:00.000Z","last_triggered_at":null}', triggered: Option.some("2026-07-15T10:00:00.000Z") },
-      { name: "none for a time that isn't one", at: '{"first_triggered_at":"2026-07-15T10:00:00.000Z","last_triggered_at":"lately"}', triggered: Option.none<string>() },
+      {
+        name: "the latest trigger",
+        at: '{"first_triggered_at":"2026-07-15T10:00:00.000Z","last_triggered_at":"2026-07-15T10:15:00.000Z"}',
+        triggered: Option.some("2026-07-15T10:15:00.000Z"),
+      },
+      {
+        name: "the first one when that is all there is",
+        at: '{"first_triggered_at":"2026-07-15T10:00:00.000Z","last_triggered_at":null}',
+        triggered: Option.some("2026-07-15T10:00:00.000Z"),
+      },
+      {
+        name: "none for a time that isn't one",
+        at: '{"first_triggered_at":"2026-07-15T10:00:00.000Z","last_triggered_at":"lately"}',
+        triggered: Option.none<string>(),
+      },
     ])("with $name", async ({ at, triggered }) => {
       maple.incidents = [incident(wire(at))];
-      expect(await stateOf()).toMatchObject(Option.match(triggered, { onNone: () => wire('{"lastTriggeredAt":null}'), onSome: (time) => ({ lastTriggeredAt: Date.parse(time) }) }));
+      expect(await stateOf()).toMatchObject(
+        Option.match(triggered, { onNone: () => wire('{"lastTriggeredAt":null}'), onSome: (time) => ({ lastTriggeredAt: Date.parse(time) }) }),
+      );
     });
 
     test("with the end of the longest silence on them or their namespace", async () => {
-      const silence = (name: string, matchers: Json, hours: number) => ({ id: name, status: "active", matchers, ends_at: new Date(until + hours * HOUR).toISOString() });
+      const silence = (name: string, matchers: Json, hours: number) => ({
+        id: name,
+        status: "active",
+        matchers,
+        ends_at: new Date(until + hours * HOUR).toISOString(),
+      });
       const silences = [
-        silence("a", { rule_ids: [rule] }, 1), silence("b", { tags: ["ns:prod"] }, 3), silence("c", { rule_ids: ["alrt_other"], tags: ["ns:staging"] }, 9),
-        silence("d", { rule_ids: [rule, "alrt_other"] }, 2), silence("e", {}, 9), { ...silence("f", { rule_ids: [rule] }, 0), ends_at: "never" },
+        silence("a", { rule_ids: [rule] }, 1),
+        silence("b", { tags: ["ns:prod"] }, 3),
+        silence("c", { rule_ids: ["alrt_other"], tags: ["ns:staging"] }, 9),
+        silence("d", { rule_ids: [rule, "alrt_other"] }, 2),
+        silence("e", {}, 9),
+        { ...silence("f", { rule_ids: [rule] }, 0), ends_at: "never" },
       ];
       for (const one of silences) maple.silences.set(one.id, one);
       expect(await stateOf()).toMatchObject({ mutedUntil: until + 3 * HOUR });
@@ -857,7 +1201,9 @@ describe("monitors", () => {
     test("until the time asked for, for a reason", async () => {
       const at = soon();
       expect(await mute({ until: at })).toEqual({ status: "muted", silenceId: "sil_3", mutedUntil: at });
-      expect(maple.bodies("POST", "/v2/alerts/silences")).toEqual([{ reason: "Deploying v2", matchers: { rule_ids: [rule] }, ends_at: new Date(at).toISOString() }]);
+      expect(maple.bodies("POST", "/v2/alerts/silences")).toEqual([
+        { reason: "Deploying v2", matchers: { rule_ids: [rule] }, ends_at: new Date(at).toISOString() },
+      ]);
     });
 
     test("until the time Maple says, or the one asked for where it says none", async () => {
@@ -880,7 +1226,10 @@ describe("monitors", () => {
     });
 
     test("until the one silence asked for is ended", async () => {
-      expect(await call("monitors:unmute", { id, silenceId: "sil/../9" })).toMatchObject({ status: "refused", reason: expect.stringContaining('ending Maple silence "sil/../9": Maple answered HTTP 404') });
+      expect(await call("monitors:unmute", { id, silenceId: "sil/../9" })).toMatchObject({
+        status: "refused",
+        reason: expect.stringContaining('ending Maple silence "sil/../9": Maple answered HTTP 404'),
+      });
       expect(ended()).toEqual([{ method: "POST", path: "/v2/alerts/silences/sil%2F..%2F9/end", rawBody: "" }]);
       await mute();
       expect(await call("monitors:unmute", { id, silenceId: "sil_3" })).toEqual({ status: "unmuted" });
@@ -899,7 +1248,10 @@ describe("monitors", () => {
     test("still, when Maple won't say or end their silences", async () => {
       await mute();
       maple.answers.set("POST /v2/alerts/silences/sil_3/end", answering({}, 500));
-      expect(await call("monitors:unmute", { id })).toMatchObject({ status: "refused", reason: expect.stringContaining('ending Maple silence "sil_3": Maple answered HTTP 500') });
+      expect(await call("monitors:unmute", { id })).toMatchObject({
+        status: "refused",
+        reason: expect.stringContaining('ending Maple silence "sil_3": Maple answered HTTP 500'),
+      });
       maple.answers.set("GET /v2/alerts/silences", answering({}, 500));
       expect(await call("monitors:unmute", { id })).toMatchObject({ status: "refused", reason: expect.stringContaining("listing active silences") });
     });
@@ -909,12 +1261,18 @@ describe("monitors", () => {
     await useMonitor();
     maple.maybeEveryCall = Option.some(answering({}, 500));
     for (const { name, args, said } of [
-      { name: "get", args: { id }, said: "reading" }, { name: "list", args: { parent: { namespace: "prod" } }, said: "listing" }, { name: "create", args: { spec: SPEC }, said: "creating" },
-    ]) expect(await call(`monitors:${name}`, args)).toMatchObject({ status: "refused", reason: expect.stringContaining(`${said} Maple monitor`) });
+      { name: "get", args: { id }, said: "reading" },
+      { name: "list", args: { parent: { namespace: "prod" } }, said: "listing" },
+      { name: "create", args: { spec: SPEC }, said: "creating" },
+    ])
+      expect(await call(`monitors:${name}`, args)).toMatchObject({ status: "refused", reason: expect.stringContaining(`${said} Maple monitor`) });
     maple.maybeEveryCall = Option.none();
     maple.answers.set(`PATCH ${RULES}/${rule}`, answering({}, 500));
     maple.answers.set(`DELETE ${RULES}/${rule}`, answering({}, 500));
-    expect(await call("monitors:update", { id, changes: { threshold: 1 } })).toMatchObject({ status: "refused", reason: expect.stringContaining("updating Maple monitor") });
+    expect(await call("monitors:update", { id, changes: { threshold: 1 } })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("updating Maple monitor"),
+    });
     expect(await call("monitors:remove", { id })).toMatchObject({ status: "refused", reason: expect.stringContaining("deleting Maple monitor") });
   });
 });
@@ -928,20 +1286,36 @@ describe("logs", () => {
   const ROW = { timestamp: "2026-07-15T12:00:00.000Z", severity_text: "ERROR", severity_number: 17, service_name: "api-gateway", body: "checkout failed" };
 
   test("have a stream for each service that wrote some", async () => {
-    maple.answers.set("POST /v2/logs/breakdown", answering({ data: [{ name: "api-gateway", value: 120 }, { name: " ", value: 3 }, { name: "worker", value: 45 }] }));
+    maple.answers.set(
+      "POST /v2/logs/breakdown",
+      answering({
+        data: [
+          { name: "api-gateway", value: 120 },
+          { name: " ", value: 3 },
+          { name: "worker", value: 45 },
+        ],
+      }),
+    );
     expect(await call("logs:list", { parent: { namespace: "prod" } })).toEqual({
       status: "listed",
-      resources: [{ id: "prod/api-gateway", namespace: "prod", stream: "api-gateway" }, { id: "prod/worker", namespace: "prod", stream: "worker" }],
+      resources: [
+        { id: "prod/api-gateway", namespace: "prod", stream: "api-gateway" },
+        { id: "prod/worker", namespace: "prod", stream: "worker" },
+      ],
     });
     expect(spanIn(first(maple.bodies("POST", "/v2/logs/breakdown")))).toEqual({
-      span: 30 * DAY, rest: { aggregation: "count", group_by: "service", filters: { service_namespace: "prod" }, limit: 100 },
+      span: 30 * DAY,
+      rest: { aggregation: "count", group_by: "service", filters: { service_namespace: "prod" }, limit: 100 },
     });
   });
 
   test("have a stream once it has an entry", async () => {
     expect(await call("logs:get", { id: "prod/api-gateway" })).toEqual({ status: "missing" });
     maple.answers.set(`POST ${SEARCH}`, answering({ data: [ROW] }));
-    expect(await call("logs:get", { id: "prod/api-gateway" })).toEqual({ status: "found", resource: { id: "prod/api-gateway", namespace: "prod", stream: "api-gateway" } });
+    expect(await call("logs:get", { id: "prod/api-gateway" })).toEqual({
+      status: "found",
+      resource: { id: "prod/api-gateway", namespace: "prod", stream: "api-gateway" },
+    });
     expect(last(maple.bodies("POST", SEARCH))).toMatchObject({ limit: 1, filters: { service_namespace: "prod", service_name: "api-gateway" } });
   });
 
@@ -955,10 +1329,15 @@ describe("logs", () => {
   });
 
   test("take entries", async () => {
-    const entries = [{ timestamp: 1_700_000_000_000, severity: "error", body: "boom", attributes: { route: "/checkout" } }, { timestamp: 1_700_000_000_000, severity: "debug", body: "b" }];
+    const entries = [
+      { timestamp: 1_700_000_000_000, severity: "error", body: "boom", attributes: { route: "/checkout" } },
+      { timestamp: 1_700_000_000_000, severity: "debug", body: "b" },
+    ];
     expect(await call("logs:ingest", { id: "prod/api-gateway", entries })).toEqual({ status: "accepted", count: 2 });
     expect(header(first(maple.seen), "authorization")).toBe(`Bearer ${SOURCE_SECRET}`);
-    expect(first(maple.seen).rawBody).toBe('{"resourceLogs":[{"resource":{"attributes":[{"key":"service.namespace","value":{"stringValue":"prod"}},{"key":"service.name","value":{"stringValue":"api-gateway"}}]},"scopeLogs":[{"scope":{"name":"jive-connector-maple"},"logRecords":[{"timeUnixNano":"1700000000000000000","observedTimeUnixNano":"1700000000000000000","severityNumber":17,"severityText":"ERROR","body":{"stringValue":"boom"},"attributes":[{"key":"route","value":{"stringValue":"/checkout"}}]},{"timeUnixNano":"1700000000000000000","observedTimeUnixNano":"1700000000000000000","severityNumber":5,"severityText":"DEBUG","body":{"stringValue":"b"}}]}]}]}');
+    expect(first(maple.seen).rawBody).toBe(
+      '{"resourceLogs":[{"resource":{"attributes":[{"key":"service.namespace","value":{"stringValue":"prod"}},{"key":"service.name","value":{"stringValue":"api-gateway"}}]},"scopeLogs":[{"scope":{"name":"jive-connector-maple"},"logRecords":[{"timeUnixNano":"1700000000000000000","observedTimeUnixNano":"1700000000000000000","severityNumber":17,"severityText":"ERROR","body":{"stringValue":"boom"},"attributes":[{"key":"route","value":{"stringValue":"/checkout"}}]},{"timeUnixNano":"1700000000000000000","observedTimeUnixNano":"1700000000000000000","severityNumber":5,"severityText":"DEBUG","body":{"stringValue":"b"}}]}]}]}',
+    );
     maple.seen = [];
     expect(await call("logs:ingest", { id: "prod/api-gateway", entries: [] })).toEqual({ status: "accepted", count: 0 });
     expect(maple.seen).toEqual([]);
@@ -973,15 +1352,19 @@ describe("logs", () => {
   });
 
   test("are queried a page at a time", async () => {
-    maple.answers.set(`POST ${SEARCH}`, answering({
-      data: [
-        { ...ROW, log_attributes: { order_id: "ord_1", both: "log" }, resource_attributes: { "service.namespace": "prod", both: "resource" } },
-        { ...ROW, timestamp: "some time", severity_number: 0, severity_text: "warning" },
-      ],
-      next_cursor: "cur_page_2",
-    }));
+    maple.answers.set(
+      `POST ${SEARCH}`,
+      answering({
+        data: [
+          { ...ROW, log_attributes: { order_id: "ord_1", both: "log" }, resource_attributes: { "service.namespace": "prod", both: "resource" } },
+          { ...ROW, timestamp: "some time", severity_number: 0, severity_text: "warning" },
+        ],
+        next_cursor: "cur_page_2",
+      }),
+    );
     expect(await ask({ search: " checkout ", severity: "error", limit: 1.4 })).toEqual({
-      status: "listed", cursor: "cur_page_2",
+      status: "listed",
+      cursor: "cur_page_2",
       entries: [
         { timestamp: from + HOUR, severity: "error", body: "checkout failed", attributes: { "service.namespace": "prod", both: "log", order_id: "ord_1" } },
         { timestamp: from, severity: "warn", body: "checkout failed", attributes: {} },
@@ -991,7 +1374,10 @@ describe("logs", () => {
     expect(await ask({ cursor: "cur_page_2" })).toEqual({ status: "listed", entries: [], ...wire('{"cursor":null}') });
     const common = { start_time: new Date(from).toISOString(), end_time: new Date(to).toISOString() };
     const filters = { service_namespace: "prod", service_name: "api-gateway" };
-    expect(maple.bodies("POST", SEARCH)).toEqual([{ ...common, filters: { ...filters, body_search: "checkout", minimum_severity: 17 }, limit: 1 }, { ...common, filters, cursor: "cur_page_2" }]);
+    expect(maple.bodies("POST", SEARCH)).toEqual([
+      { ...common, filters: { ...filters, body_search: "checkout", minimum_severity: 17 }, limit: 1 },
+      { ...common, filters, cursor: "cur_page_2" },
+    ]);
   });
 
   test.each([
@@ -1014,8 +1400,17 @@ describe("logs", () => {
 
   test("say what failed at Maple", async () => {
     maple.maybeEveryCall = Option.some(answering({}, 500));
-    expect(await call("logs:list", { parent: { namespace: "prod" } })).toMatchObject({ status: "refused", reason: expect.stringContaining("listing Maple log streams: Maple answered HTTP 500") });
-    expect(await call("logs:get", { id: "prod/s" })).toMatchObject({ status: "refused", reason: expect.stringContaining('checking Maple log stream "s": Maple answered HTTP 500') });
-    expect(await ask()).toMatchObject({ status: "refused", reason: expect.stringContaining('searching Maple logs for "api-gateway": Maple answered HTTP 500') });
+    expect(await call("logs:list", { parent: { namespace: "prod" } })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("listing Maple log streams: Maple answered HTTP 500"),
+    });
+    expect(await call("logs:get", { id: "prod/s" })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('checking Maple log stream "s": Maple answered HTTP 500'),
+    });
+    expect(await ask()).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('searching Maple logs for "api-gateway": Maple answered HTTP 500'),
+    });
   });
 });

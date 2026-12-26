@@ -29,9 +29,7 @@ export const namespaceTag = (namespace: string): string => `ns:${namespace}`;
 export function validateNamespaceTag(namespace: string): Result.Result<string, string> {
   const tag = namespaceTag(namespace);
   if (tag.length > MAX_TAG_LENGTH) {
-    return Result.fail(
-      `Maple alert rule tags are limited to ${MAX_TAG_LENGTH} characters; namespace "${namespace}" produces "${tag}" (${tag.length} chars).`,
-    );
+    return Result.fail(`Maple alert rule tags are limited to ${MAX_TAG_LENGTH} characters; namespace "${namespace}" produces "${tag}" (${tag.length} chars).`);
   }
   return Result.succeed(tag);
 }
@@ -46,9 +44,7 @@ export function validateWindowSeconds(windowSeconds: number): Result.Result<numb
   }
   const minutes = windowSeconds / 60;
   if (minutes < MIN_WINDOW_MINUTES || minutes > MAX_WINDOW_MINUTES) {
-    return Result.fail(
-      `Maple monitor windowSeconds must be between ${MIN_WINDOW_MINUTES * 60} and ${MAX_WINDOW_MINUTES * 60} seconds (1 to 1440 minutes).`,
-    );
+    return Result.fail(`Maple monitor windowSeconds must be between ${MIN_WINDOW_MINUTES * 60} and ${MAX_WINDOW_MINUTES * 60} seconds (1 to 1440 minutes).`);
   }
   return Result.succeed(minutes);
 }
@@ -83,30 +79,30 @@ function buildAttributeClauses(maybeFilter: Option.Option<Readonly<Record<string
   return Result.succeed(clauses);
 }
 
-const encodeRuleQuery = Schema.encodeSync(Schema.Struct({
-  signal_type: Schema.String,
-  environments: Schema.Array(Schema.String),
-  query_builder_draft: Schema.OptionFromNullOr(Schema.Record(Schema.String, Schema.String)),
-  raw_query_sql: Schema.OptionFromNullOr(Schema.String),
-  raw_query_reducer: Schema.OptionFromNullOr(Schema.String),
-}));
+const encodeRuleQuery = Schema.encodeSync(
+  Schema.Struct({
+    signal_type: Schema.String,
+    environments: Schema.Array(Schema.String),
+    query_builder_draft: Schema.OptionFromNullOr(Schema.Record(Schema.String, Schema.String)),
+    raw_query_sql: Schema.OptionFromNullOr(Schema.String),
+    raw_query_reducer: Schema.OptionFromNullOr(Schema.String),
+  }),
+);
 
-const builderQuery = (draft: Readonly<Record<string, string>>) => encodeRuleQuery({
-  signal_type: "builder_query",
-  environments: [],
-  query_builder_draft: Option.some({ id: "q", name: "A", ...draft }),
-  raw_query_sql: Option.none(),
-  raw_query_reducer: Option.none(),
-});
+const builderQuery = (draft: Readonly<Record<string, string>>) =>
+  encodeRuleQuery({
+    signal_type: "builder_query",
+    environments: [],
+    query_builder_draft: Option.some({ id: "q", name: "A", ...draft }),
+    raw_query_sql: Option.none(),
+    raw_query_reducer: Option.none(),
+  });
 
 /**
  * Builds the Maple `signal_type`, `environments`, `query_builder_draft`, and `raw_query_*` wire
  * fields conforming to `@maple/query-model`'s `QueryBuilderQueryDraftSchema` and `/v2/alerts/rules`.
  */
-export function buildMapleRuleQueryFields(
-  namespace: string,
-  query: MonitorQuery,
-): Result.Result<Record<string, unknown>, string> {
+export function buildMapleRuleQueryFields(namespace: string, query: MonitorQuery): Result.Result<Record<string, unknown>, string> {
   const quotedNs = quoteWhereClauseValue(namespace);
   if (Result.isFailure(quotedNs)) return Result.fail(quotedNs.failure);
 
@@ -114,12 +110,14 @@ export function buildMapleRuleQueryFields(
     const attrClauses = buildAttributeClauses(Option.fromUndefinedOr(query.filter));
     if (Result.isFailure(attrClauses)) return Result.fail(attrClauses.failure);
     const whereClause = [`service.name = ${quotedNs.success}`, ...attrClauses.success].join(" AND ");
-    return Result.succeed(builderQuery({
-      dataSource: "metrics",
-      metricName: query.metric,
-      aggregation: query.aggregation,
-      whereClause,
-    }));
+    return Result.succeed(
+      builderQuery({
+        dataSource: "metrics",
+        metricName: query.metric,
+        aggregation: query.aggregation,
+        whereClause,
+      }),
+    );
   }
 
   if (query.kind === "log") {
@@ -136,23 +134,27 @@ export function buildMapleRuleQueryFields(
       clauses.push(`severity = "${maybeSeverity.value.toUpperCase()}"`);
     }
     clauses.push(...attrClauses.success);
-    return Result.succeed(builderQuery({
-      dataSource: "logs",
-      aggregation: "count",
-      whereClause: clauses.join(" AND "),
-    }));
+    return Result.succeed(
+      builderQuery({
+        dataSource: "logs",
+        aggregation: "count",
+        whereClause: clauses.join(" AND "),
+      }),
+    );
   }
 
   if (query.expression.trim() === "") {
     return Result.fail("Raw monitor query expression must be non-empty.");
   }
-  return Result.succeed(encodeRuleQuery({
-    signal_type: "raw_query",
-    environments: [],
-    query_builder_draft: Option.none(),
-    raw_query_sql: Option.some(query.expression),
-    raw_query_reducer: Option.some("identity"),
-  }));
+  return Result.succeed(
+    encodeRuleQuery({
+      signal_type: "raw_query",
+      environments: [],
+      query_builder_draft: Option.none(),
+      raw_query_sql: Option.some(query.expression),
+      raw_query_reducer: Option.some("identity"),
+    }),
+  );
 }
 
 const V2AlertRuleSchema = Schema.Struct({
@@ -173,10 +175,12 @@ const V2AlertRuleSchema = Schema.Struct({
 type V2AlertRule = typeof V2AlertRuleSchema.Type;
 
 const V2AlertRuleJson = Schema.fromJsonString(V2AlertRuleSchema);
-const V2AlertRuleListJson = Schema.fromJsonString(Schema.Struct({
-  data: Schema.Array(V2AlertRuleSchema),
-  ...PAGE_FIELDS,
-}));
+const V2AlertRuleListJson = Schema.fromJsonString(
+  Schema.Struct({
+    data: Schema.Array(V2AlertRuleSchema),
+    ...PAGE_FIELDS,
+  }),
+);
 
 const V2AlertIncidentSchema = Schema.Struct({
   id: Schema.String,
@@ -186,9 +190,11 @@ const V2AlertIncidentSchema = Schema.Struct({
   first_triggered_at: Schema.OptionFromOptionalNullOr(Schema.String),
   last_triggered_at: Schema.OptionFromOptionalNullOr(Schema.String),
 });
-const V2AlertIncidentListJson = Schema.fromJsonString(Schema.Struct({
-  data: Schema.Array(V2AlertIncidentSchema),
-}));
+const V2AlertIncidentListJson = Schema.fromJsonString(
+  Schema.Struct({
+    data: Schema.Array(V2AlertIncidentSchema),
+  }),
+);
 
 const V2AlertSilenceSchema = Schema.Struct({
   id: Schema.String,
@@ -200,18 +206,22 @@ const V2AlertSilenceSchema = Schema.Struct({
   }),
 });
 const V2AlertSilenceJson = Schema.fromJsonString(V2AlertSilenceSchema);
-const V2AlertSilenceListJson = Schema.fromJsonString(Schema.Struct({
-  data: Schema.Array(V2AlertSilenceSchema),
-}));
+const V2AlertSilenceListJson = Schema.fromJsonString(
+  Schema.Struct({
+    data: Schema.Array(V2AlertSilenceSchema),
+  }),
+);
 
 const V2AlertCheckSchema = Schema.Struct({
   status: Schema.String,
   level: Schema.OptionFromOptionalNullOr(Schema.String),
   skip_reason: Schema.OptionFromOptionalNullOr(Schema.String),
 });
-const V2AlertCheckListJson = Schema.fromJsonString(Schema.Struct({
-  data: Schema.Array(V2AlertCheckSchema),
-}));
+const V2AlertCheckListJson = Schema.fromJsonString(
+  Schema.Struct({
+    data: Schema.Array(V2AlertCheckSchema),
+  }),
+);
 
 const AGGREGATIONS = ["avg", "sum", "min", "max", "count", "p95", "p99"] as const;
 const LOG_SEVERITIES = ["debug", "info", "warn", "error", "fatal"] as const;
@@ -238,7 +248,10 @@ function parseWhereClauseAttrs(whereClause: string): {
   for (const clause of whereClause.split(/\s+AND\s+/i).map((part) => part.trim())) {
     for (const value of capturedBy(SEARCH_CLAUSE, clause)) search = value;
     for (const value of capturedBy(SEVERITY_CLAUSE, clause)) {
-      maybeSeverity = Option.orElse(Arr.findFirst(LOG_SEVERITIES, (severity) => severity === value.toLowerCase()), () => maybeSeverity);
+      maybeSeverity = Option.orElse(
+        Arr.findFirst(LOG_SEVERITIES, (severity) => severity === value.toLowerCase()),
+        () => maybeSeverity,
+      );
     }
     const attribute = capturedBy(ATTRIBUTE_CLAUSE, clause);
     const maybeAttribute = Option.all({ key: Arr.get(attribute, 0), value: Arr.get(attribute, 1) });
@@ -289,11 +302,7 @@ function severityOf(severity: string): MonitorSeverity {
 const encodeMutedUntil = Schema.encodeSync(Schema.Struct({ mutedUntil: Schema.OptionFromNullOr(Schema.Number) }));
 
 /** The rule as Maple's rule endpoints say it. Only `status` asks for its incidents, silences and checks. */
-function toMonitorResource({ namespace, rule, appUrl }: {
-  readonly namespace: string;
-  readonly rule: V2AlertRule;
-  readonly appUrl: string;
-}): MonitorResource {
+function toMonitorResource({ namespace, rule, appUrl }: { readonly namespace: string; readonly rule: V2AlertRule; readonly appUrl: string }): MonitorResource {
   return {
     id: `${namespace}/${rule.id}`,
     immutableId: rule.id,
@@ -392,11 +401,7 @@ export function* get({
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
   readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
-}): Effect.fn.Return<
-  { readonly status: "found"; readonly resource: MonitorResource } | { readonly status: "missing" },
-  MapleFailure,
-  MapleHttp
-> {
+}): Effect.fn.Return<{ readonly status: "found"; readonly resource: MonitorResource } | { readonly status: "missing" }, MapleFailure, MapleHttp> {
   const namespace = yield* partOf(parts, "namespace");
   const monitor = yield* partOf(parts, "monitor");
   const http = yield* MapleHttp;
@@ -440,8 +445,7 @@ export function* list({
 }
 
 /** A field of a rule's change, or nothing for one that stays. */
-const changed = (name: string, maybeValue: Option.Option<unknown>) =>
-  Option.match(maybeValue, { onNone: () => ({}), onSome: (value) => ({ [name]: value }) });
+const changed = (name: string, maybeValue: Option.Option<unknown>) => Option.match(maybeValue, { onNone: () => ({}), onSome: (value) => ({ [name]: value }) });
 
 /** Updates an existing Maple alert rule in `namespace`. */
 export function* update({
@@ -456,9 +460,7 @@ export function* update({
   readonly changes: MonitorChanges;
   readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<
-  | { readonly status: "ready"; readonly resource: MonitorResource }
-  | { readonly status: "missing" }
-  | { readonly status: "refused"; readonly reason: string },
+  { readonly status: "ready"; readonly resource: MonitorResource } | { readonly status: "missing" } | { readonly status: "refused"; readonly reason: string },
   MapleFailure,
   MapleHttp
 > {
@@ -522,7 +524,11 @@ export function* remove({
 }
 
 /** A rule's state: what its open incident says, or its latest check, or whether Maple ever evaluated it. */
-function stateOf({ rule, maybeIncident, maybeCheck }: {
+function stateOf({
+  rule,
+  maybeIncident,
+  maybeCheck,
+}: {
   readonly rule: V2AlertRule;
   readonly maybeIncident: Option.Option<typeof V2AlertIncidentSchema.Type>;
   readonly maybeCheck: Option.Option<typeof V2AlertCheckSchema.Type>;
@@ -628,11 +634,15 @@ export function* mute({
   readonly until: number;
   readonly reason: string;
   readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
-}): Effect.fn.Return<{
-  readonly status: "muted";
-  readonly silenceId: string;
-  readonly mutedUntil: number;
-}, MapleFailure, MapleHttp> {
+}): Effect.fn.Return<
+  {
+    readonly status: "muted";
+    readonly silenceId: string;
+    readonly mutedUntil: number;
+  },
+  MapleFailure,
+  MapleHttp
+> {
   const trimmedReason = reason.trim();
   if (trimmedReason === "") {
     return yield* mapleFailed("Muting a Maple monitor requires a non-empty reason.");

@@ -7,12 +7,7 @@ const PROM_IDENTIFIER_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 /** Escapes a PromQL double-quoted string literal to prevent matcher injection. */
 export function escapePromqlString(value: string): string {
-  return value
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, "\\n")
-    .replace(/\r/g, "\\r")
-    .replace(/\t/g, "\\t");
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t");
 }
 
 /** Converts an OpenTelemetry metric name into Maple's Prometheus metric identifier. */
@@ -77,9 +72,7 @@ export function buildPromqlQuery(input: {
     if (isHistogram) {
       const rateWindow = `${Math.max(1, Math.round(input.stepSeconds))}s`;
       const histBy = [...groupLabels, "le"].join(", ");
-      return Result.succeed(
-        `histogram_quantile(${quantile}, sum by (${histBy}) (rate(${promName}_bucket{${matcherList}}[${rateWindow}])))`,
-      );
+      return Result.succeed(`histogram_quantile(${quantile}, sum by (${histBy}) (rate(${promName}_bucket{${matcherList}}[${rateWindow}])))`);
     }
     return Result.succeed(`quantile${byClause}(${quantile}, ${promName}{${matcherList}})`);
   }
@@ -91,10 +84,12 @@ const PrometheusMatrixSuccess = Schema.Struct({
   status: Schema.Literal("success"),
   data: Schema.Struct({
     resultType: Schema.Literal("matrix"),
-    result: Schema.Array(Schema.Struct({
-      metric: Schema.Record(Schema.String, Schema.String),
-      values: Schema.Array(Schema.Tuple([Schema.Number, Schema.String])),
-    })),
+    result: Schema.Array(
+      Schema.Struct({
+        metric: Schema.Record(Schema.String, Schema.String),
+        values: Schema.Array(Schema.Tuple([Schema.Number, Schema.String])),
+      }),
+    ),
   }),
 });
 
@@ -114,7 +109,11 @@ export function parsePrometheusMatrix(text: string): Effect.Effect<Array<MetricS
   }
   if (parsed.success.status === "error") {
     const { error, errorType } = parsed.success;
-    const detail = pipe(error, Option.orElse(() => errorType), Option.getOrElse(() => "unknown error"));
+    const detail = pipe(
+      error,
+      Option.orElse(() => errorType),
+      Option.getOrElse(() => "unknown error"),
+    );
     return Effect.fail(mapleFailed(`Maple PromQL query failed: ${detail}`));
   }
   return Effect.succeed(

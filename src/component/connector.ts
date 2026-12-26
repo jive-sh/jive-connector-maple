@@ -7,7 +7,8 @@ import { mapleSystem } from "./maple/system";
 
 const PROVIDERS: readonly [typeof observability] = [observability];
 
-const setting = (name: "MAPLE_REGION" | "MAPLE_API_URL" | "MAPLE_APP_URL" | "MAPLE_INGEST_URL"): Option.Option<string> => Option.fromUndefinedOr(process.env[name]);
+const setting = (name: "MAPLE_REGION" | "MAPLE_API_URL" | "MAPLE_APP_URL" | "MAPLE_INGEST_URL"): Option.Option<string> =>
+  Option.fromUndefinedOr(process.env[name]);
 
 export const configuredMapleRegion = (): MapleRegion => resolveMapleRegion(setting("MAPLE_REGION"));
 

@@ -2,12 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect, Option, Result } from "effect";
 import { credentialFor, needsIngestSource, resourcesCoveredBy } from "../src/credential";
 import { mapleIdentity } from "../src/identity";
-import {
-  buildMapleRuleQueryFields,
-  quoteWhereClauseValue,
-  validateNamespaceTag,
-  validateWindowSeconds,
-} from "../src/component/maple/monitors";
+import { buildMapleRuleQueryFields, quoteWhereClauseValue, validateNamespaceTag, validateWindowSeconds } from "../src/component/maple/monitors";
 import {
   buildOtlpLogsPayload,
   buildOtlpMetricsPayload,
@@ -15,12 +10,7 @@ import {
   otlpSeverityToLogSeverity,
   toUnixNanoString,
 } from "../src/component/maple/otlp";
-import {
-  buildPromqlQuery,
-  escapePromqlString,
-  parsePrometheusMatrix,
-  toPromqlLabelName,
-} from "../src/component/maple/promql";
+import { buildPromqlQuery, escapePromqlString, parsePrometheusMatrix, toPromqlLabelName } from "../src/component/maple/promql";
 import { MAPLE_ORIGINS } from "../src/regions";
 import { wire } from "./fake-maple";
 
@@ -49,10 +39,7 @@ describe("credentials and permissions", () => {
   test("computes minimal permissions and source requirement per resource", () => {
     const monitorOnly = [{ provider: "observability", resourceType: "monitor" }];
     expect(needsIngestSource(monitorOnly)).toBe(false);
-    expect(credentialFor({ requested: monitorOnly }).request.scopes).toEqual([
-      "telemetry:read",
-      "alerts:manage",
-    ]);
+    expect(credentialFor({ requested: monitorOnly }).request.scopes).toEqual(["telemetry:read", "alerts:manage"]);
 
     const allThree = [
       { provider: "observability", resourceType: "metric" },
@@ -60,18 +47,16 @@ describe("credentials and permissions", () => {
       { provider: "observability", resourceType: "log" },
     ];
     expect(needsIngestSource(allThree)).toBe(true);
-    expect(credentialFor({ requested: allThree }).request.scopes).toEqual([
-      "telemetry:read",
-      "sources:manage",
-      "alerts:manage",
-    ]);
+    expect(credentialFor({ requested: allThree }).request.scopes).toEqual(["telemetry:read", "sources:manage", "alerts:manage"]);
   });
 });
 
 test("rejects namespace-limited roles and requires ingest source for metric/log", () => {
   const permissions = ["telemetry:read", "sources:manage", "alerts:manage"];
   expect(resourcesCoveredBy({ permissions, maybeNamespaces: Option.some(["prod"]), hasIngestSource: true })).toEqual([]);
-  expect(resourcesCoveredBy({ permissions, maybeNamespaces: Option.none(), hasIngestSource: false })).toEqual([{ provider: "observability", resourceType: "monitor" }]);
+  expect(resourcesCoveredBy({ permissions, maybeNamespaces: Option.none(), hasIngestSource: false })).toEqual([
+    { provider: "observability", resourceType: "monitor" },
+  ]);
 });
 
 describe("OTLP/HTTP JSON builders", () => {
@@ -120,24 +105,30 @@ describe("OTLP/HTTP JSON builders", () => {
       ],
     };
     // As it is sent, so in this order of fields too.
-    expect(JSON.stringify(payload)).toBe(JSON.stringify({
-      resourceMetrics: [{
-        resource: {
-          attributes: [
-            { key: "service.namespace", value: { stringValue: "prod" } },
-            { key: "service.name", value: { stringValue: "prod" } },
-          ],
-        },
-        scopeMetrics: [{
-          scope: { name: "jive-connector-maple" },
-          metrics: [
-            { name: "http.requests", unit: "1", sum: counter },
-            { name: "http.requests", unit: "1", gauge },
-            { name: "http.requests", unit: "1", histogram },
-          ],
-        }],
-      }],
-    }));
+    expect(JSON.stringify(payload)).toBe(
+      JSON.stringify({
+        resourceMetrics: [
+          {
+            resource: {
+              attributes: [
+                { key: "service.namespace", value: { stringValue: "prod" } },
+                { key: "service.name", value: { stringValue: "prod" } },
+              ],
+            },
+            scopeMetrics: [
+              {
+                scope: { name: "jive-connector-maple" },
+                metrics: [
+                  { name: "http.requests", unit: "1", sum: counter },
+                  { name: "http.requests", unit: "1", gauge },
+                  { name: "http.requests", unit: "1", histogram },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
   });
 
   test("gathers an item's samples by kind, and leaves out a blank unit and nameless attributes", () => {
@@ -145,12 +136,17 @@ describe("OTLP/HTTP JSON builders", () => {
     const point = (timestamp: number) => ({ timeUnixNano: `${timestamp}000000`, asDouble: timestamp });
     const payload = buildOtlpMetricsPayload({
       namespace: "prod",
-      items: [{ name: "none", samples: [] }, { name: "m", unit: "", samples: [sample("counter", 1), sample("gauge", 2), sample("counter", 3)] }],
+      items: [
+        { name: "none", samples: [] },
+        { name: "m", unit: "", samples: [sample("counter", 1), sample("gauge", 2), sample("counter", 3)] },
+      ],
     });
-    expect(payload.resourceMetrics.flatMap(({ scopeMetrics }) => scopeMetrics.map(({ metrics }) => JSON.stringify(metrics)))).toEqual([JSON.stringify([
-      { name: "m", sum: { aggregationTemporality: 1, isMonotonic: true, dataPoints: [point(1), point(3)] } },
-      { name: "m", gauge: { dataPoints: [point(2)] } },
-    ])]);
+    expect(payload.resourceMetrics.flatMap(({ scopeMetrics }) => scopeMetrics.map(({ metrics }) => JSON.stringify(metrics)))).toEqual([
+      JSON.stringify([
+        { name: "m", sum: { aggregationTemporality: 1, isMonotonic: true, dataPoints: [point(1), point(3)] } },
+        { name: "m", gauge: { dataPoints: [point(2)] } },
+      ]),
+    ]);
   });
 
   test("builds resourceLogs with canonical OTLP severities 5/9/13/17/21", () => {
@@ -173,10 +169,12 @@ describe("OTLP/HTTP JSON builders", () => {
       { severityNumber: 17, severityText: "ERROR" },
       { severityNumber: 21, severityText: "FATAL" },
     ]);
-    expect(payload.resourceLogs.map(({ resource }) => resource.attributes)).toEqual([[
-      { key: "service.namespace", value: { stringValue: "prod" } },
-      { key: "service.name", value: { stringValue: "api-gateway" } },
-    ]]);
+    expect(payload.resourceLogs.map(({ resource }) => resource.attributes)).toEqual([
+      [
+        { key: "service.namespace", value: { stringValue: "prod" } },
+        { key: "service.name", value: { stringValue: "api-gateway" } },
+      ],
+    ]);
     expect(otlpSeverityToLogSeverity(17, "ERROR")).toBe("error");
     expect(otlpSeverityToLogSeverity(0, "WARN")).toBe("warn");
   });
@@ -219,14 +217,18 @@ describe("PromQL builder and escaping", () => {
       groupBy: ["http.method", "status.code"],
       stepSeconds: 60,
     });
-    expect(built).toEqual(Result.succeed(
-      'histogram_quantile(0.95, sum by (http_method, status_code, le) (rate(http_server_duration_bucket{job=~"prod(/prod)?", http_route="/api/\\"quoted\\"\\\\path"}[60s])))',
-    ));
+    expect(built).toEqual(
+      Result.succeed(
+        'histogram_quantile(0.95, sum by (http_method, status_code, le) (rate(http_server_duration_bucket{job=~"prod(/prod)?", http_route="/api/\\"quoted\\"\\\\path"}[60s])))',
+      ),
+    );
   });
 
   test("groups by a label once, and refuses one PromQL can't hold", () => {
     const input = { namespace: "prod", name: "9.lives", metricType: "gauge" as const, aggregation: "p99" as const, filter: {}, stepSeconds: 60 };
-    expect(buildPromqlQuery({ ...input, groupBy: ["http.method", "http-method"] })).toEqual(Result.succeed('quantile by (http_method)(0.99, _9_lives{job=~"prod(/prod)?"})'));
+    expect(buildPromqlQuery({ ...input, groupBy: ["http.method", "http-method"] })).toEqual(
+      Result.succeed('quantile by (http_method)(0.99, _9_lives{job=~"prod(/prod)?"})'),
+    );
     expect(buildPromqlQuery({ ...input, groupBy: ["a}"] })).toEqual(Result.fail('Invalid metric label key "a}"'));
     expect(Result.isSuccess(toPromqlLabelName("a".repeat(128)))).toBe(true);
     expect(Result.isFailure(toPromqlLabelName("a".repeat(129)))).toBe(true);
@@ -240,14 +242,20 @@ describe("PromQL builder and escaping", () => {
           status: "success",
           data: {
             resultType: "matrix",
-            result: [{ metric: { region: "us" }, values: [[1700000000, "12.5"], [1700000060, "NaN"]] }],
+            result: [
+              {
+                metric: { region: "us" },
+                values: [
+                  [1700000000, "12.5"],
+                  [1700000060, "NaN"],
+                ],
+              },
+            ],
           },
         }),
       ),
     );
-    expect(parsed).toEqual([
-      { attributes: { region: "us" }, points: [{ timestamp: 1700000000000, value: 12.5 }] },
-    ]);
+    expect(parsed).toEqual([{ attributes: { region: "us" }, points: [{ timestamp: 1700000000000, value: 12.5 }] }]);
   });
 });
 
@@ -314,8 +322,7 @@ describe("monitor validation and query_builder_draft", () => {
           name: "A",
           dataSource: "logs",
           aggregation: "count",
-          whereClause:
-            'resource.service.namespace = "prod" AND body contains "timeout" AND severity = "ERROR" AND attr.service = "worker"',
+          whereClause: 'resource.service.namespace = "prod" AND body contains "timeout" AND severity = "ERROR" AND attr.service = "worker"',
         },
         ...wire('{"raw_query_sql":null,"raw_query_reducer":null}'),
       }),

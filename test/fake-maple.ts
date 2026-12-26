@@ -14,9 +14,7 @@ export interface Seen {
   readonly rawBody: string;
 }
 
-export type Poll =
-  | { readonly kind: "pending" | "slowDown" | "denied" | "expired" }
-  | { readonly kind: "complete"; readonly token: string };
+export type Poll = { readonly kind: "pending" | "slowDown" | "denied" | "expired" } | { readonly kind: "complete"; readonly token: string };
 
 export const API_KEY = "maple_ak_live_token_999";
 export const APP = "https://app.maple.dev";
@@ -42,7 +40,10 @@ export class FakeMaple {
   /** What each poll is answered with, the last for every later one. */
   polls: ReadonlyArray<Poll> = [{ kind: "complete", token: API_KEY }];
   session: Json = {
-    orgId: "org_maple_1", userId: "user_maple_1", roles: ["admin"], authMode: "cli",
+    orgId: "org_maple_1",
+    userId: "user_maple_1",
+    roles: ["admin"],
+    authMode: "cli",
     permissions: ["telemetry:read", "sources:manage", "alerts:manage"],
   };
   organization: Json = { id: "org_maple_1", name: "Acme Observability", slug: "acme-obs" };
@@ -60,7 +61,9 @@ export class FakeMaple {
     fetch: async (request) => {
       const { pathname, searchParams } = new URL(request.url);
       const headers: Record<string, string> = {};
-      request.headers.forEach((value, name) => { headers[name] = value; });
+      request.headers.forEach((value, name) => {
+        headers[name] = value;
+      });
       const seen: Seen = { method: request.method, path: pathname, query: Object.fromEntries(searchParams), headers, rawBody: await request.text() };
       this.seen.push(seen);
       const maybeOwn = Option.fromUndefinedOr(this.answers.get(`${seen.method} ${seen.path}`));
@@ -90,44 +93,72 @@ export class FakeMaple {
     const next = Option.getOrThrow(Arr.head(this.polls));
     if (this.polls.length > 1) this.polls = this.polls.slice(1);
     switch (next.kind) {
-      case "slowDown": return Response.json({ error: "rate_limited" }, { status: 429, headers: { "retry-after": "5" } });
-      case "pending": return Response.json({ status: "pending", interval: 2 });
-      case "complete": return Response.json({ status: "complete", token: next.token, orgId: "org_maple_1", userId: "user_maple_1" });
-      default: return Response.json({ status: next.kind });
+      case "slowDown":
+        return Response.json({ error: "rate_limited" }, { status: 429, headers: { "retry-after": "5" } });
+      case "pending":
+        return Response.json({ status: "pending", interval: 2 });
+      case "complete":
+        return Response.json({ status: "complete", token: next.token, orgId: "org_maple_1", userId: "user_maple_1" });
+      default:
+        return Response.json({ status: next.kind });
     }
   }
 
   private answer(request: Seen): Response {
     const { method, path, query } = request;
     switch (`${method} ${path}`) {
-      case "POST /api/auth/cli/device": return Response.json({
-        deviceCode: "dev_code_abc123", userCode: "MAPLE-4242", expiresIn: 600, interval: 2,
-        verificationUri: `${this.verificationOrigin}/cli/device`,
-        verificationUriComplete: `${this.verificationOrigin}/cli/device?code=MAPLE-4242`,
-      });
-      case "POST /api/auth/cli/device/token": return this.poll();
-      case "GET /api/auth/session": return Response.json(this.session);
-      case "DELETE /api/auth/cli/session": return Response.json({ revoked: true });
-      case "GET /v2/organization": return Response.json({ object: "organization", ...this.organization });
+      case "POST /api/auth/cli/device":
+        return Response.json({
+          deviceCode: "dev_code_abc123",
+          userCode: "MAPLE-4242",
+          expiresIn: 600,
+          interval: 2,
+          verificationUri: `${this.verificationOrigin}/cli/device`,
+          verificationUriComplete: `${this.verificationOrigin}/cli/device?code=MAPLE-4242`,
+        });
+      case "POST /api/auth/cli/device/token":
+        return this.poll();
+      case "GET /api/auth/session":
+        return Response.json(this.session);
+      case "DELETE /api/auth/cli/session":
+        return Response.json({ revoked: true });
+      case "GET /v2/organization":
+        return Response.json({ object: "organization", ...this.organization });
       case "POST /v2/sources": {
         const id = this.newId("src");
         this.sources = [...this.sources, id];
         return Response.json({ object: "source", kind: "token", ...bodyOf(request), id, secret: `maple_src_secret_${id}` });
       }
       case "POST /v1/metrics":
-      case "POST /v1/logs": return Response.json({});
-      case "GET /v2/metrics": return page(this.metrics.filter(({ name, service_name }) =>
-        Option.contains(Rec.get(query, "service_name"), service_name) && Option.match(Rec.get(query, "search"), { onNone: () => true, onSome: (part) => name.includes(part) })));
-      case "POST /v2/metrics/timeseries": return Response.json({ object: "metric_timeseries", series: [] });
-      case "POST /v2/metrics/prometheus/api/v1/query_range": return Response.json({ status: "success", data: { resultType: "matrix", result: [] } });
+      case "POST /v1/logs":
+        return Response.json({});
+      case "GET /v2/metrics":
+        return page(
+          this.metrics.filter(
+            ({ name, service_name }) =>
+              Option.contains(Rec.get(query, "service_name"), service_name) &&
+              Option.match(Rec.get(query, "search"), { onNone: () => true, onSome: (part) => name.includes(part) }),
+          ),
+        );
+      case "POST /v2/metrics/timeseries":
+        return Response.json({ object: "metric_timeseries", series: [] });
+      case "POST /v2/metrics/prometheus/api/v1/query_range":
+        return Response.json({ status: "success", data: { resultType: "matrix", result: [] } });
       case "POST /v2/logs/breakdown":
-      case "POST /v2/logs/search": return page([]);
-      case "GET /v2/alerts/rules": return page([...this.rules.values()]);
-      case "POST /v2/alerts/rules": return this.keep(this.rules, { object: "alert_rule", ...wire('{"last_evaluated_at":null}'), ...bodyOf(request), id: this.newId("alrt") });
-      case "GET /v2/alerts/incidents": return page(this.incidents.filter((incident) => Option.contains(Rec.get(query, "rule_id"), incident["rule_id"])));
-      case "GET /v2/alerts/silences": return page([...this.silences.values()].filter(({ status }) => Option.contains(Rec.get(query, "status"), status)));
-      case "POST /v2/alerts/silences": return this.keep(this.silences, { object: "alert_silence", ...bodyOf(request), status: "active", id: this.newId("sil") });
-      default: return this.answerOnOne(request);
+      case "POST /v2/logs/search":
+        return page([]);
+      case "GET /v2/alerts/rules":
+        return page([...this.rules.values()]);
+      case "POST /v2/alerts/rules":
+        return this.keep(this.rules, { object: "alert_rule", ...wire('{"last_evaluated_at":null}'), ...bodyOf(request), id: this.newId("alrt") });
+      case "GET /v2/alerts/incidents":
+        return page(this.incidents.filter((incident) => Option.contains(Rec.get(query, "rule_id"), incident["rule_id"])));
+      case "GET /v2/alerts/silences":
+        return page([...this.silences.values()].filter(({ status }) => Option.contains(Rec.get(query, "status"), status)));
+      case "POST /v2/alerts/silences":
+        return this.keep(this.silences, { object: "alert_silence", ...bodyOf(request), status: "active", id: this.newId("sil") });
+      default:
+        return this.answerOnOne(request);
     }
   }
 
@@ -140,14 +171,20 @@ export class FakeMaple {
     if (segment(0) !== "alerts") return notFound();
     if (method === "GET" && segment(1) === "rules" && segment(3) === "checks") return page(this.checks);
     const kept = segment(1) === "rules" ? this.rules : this.silences;
-    return pipe(Option.fromUndefinedOr(kept.get(segment(2))), Option.match({
-      onNone: notFound,
-      onSome: (one) => {
-        if (method === "GET") return Response.json(one);
-        if (method === "DELETE") { kept.delete(segment(2)); return Response.json({ deleted: true }); }
-        return this.keep(kept, method === "PATCH" ? { ...one, ...bodyOf(request) } : { ...one, status: "ended" });
-      },
-    }));
+    return pipe(
+      Option.fromUndefinedOr(kept.get(segment(2))),
+      Option.match({
+        onNone: notFound,
+        onSome: (one) => {
+          if (method === "GET") return Response.json(one);
+          if (method === "DELETE") {
+            kept.delete(segment(2));
+            return Response.json({ deleted: true });
+          }
+          return this.keep(kept, method === "PATCH" ? { ...one, ...bodyOf(request) } : { ...one, status: "ended" });
+        },
+      }),
+    );
   }
 
   private newId(kind: string): string {

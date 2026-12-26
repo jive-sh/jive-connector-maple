@@ -10,13 +10,20 @@ import { API_KEY, APP, FakeMaple, SOURCE_SECRET, wire } from "./fake-maple";
 
 let maple = new FakeMaple();
 let regions: Array<MapleRegion> = [];
-beforeEach(() => { maple = new FakeMaple(); regions = []; });
+beforeEach(() => {
+  maple = new FakeMaple();
+  regions = [];
+});
 afterEach(() => maple.stop());
 
-const system = (defaultRegion: MapleRegion = "us") => mapleSystem({
-  defaultRegion: () => defaultRegion,
-  addressesFor: (region) => { regions.push(region); return { api: maple.address, app: APP, ingest: maple.address }; },
-});
+const system = (defaultRegion: MapleRegion = "us") =>
+  mapleSystem({
+    defaultRegion: () => defaultRegion,
+    addressesFor: (region) => {
+      regions.push(region);
+      return { api: maple.address, app: APP, ingest: maple.address };
+    },
+  });
 const run = async <A, E>(effect: Effect.Effect<A, E>): Promise<unknown> => {
   const result = await Effect.runPromise(pipe(effect, Effect.result));
   return Result.isFailure(result) ? { failed: result.failure } : result.success;
@@ -24,27 +31,52 @@ const run = async <A, E>(effect: Effect.Effect<A, E>): Promise<unknown> => {
 const METRIC = { provider: "observability", resourceType: "metric" };
 const MONITOR = { provider: "observability", resourceType: "monitor" };
 const LOG = { provider: "observability", resourceType: "log" };
-const signIn = (blob: string, requested = [METRIC, MONITOR, LOG], defaultRegion: MapleRegion = "us") => run(system(defaultRegion).exchange({ blob, requested }));
+const signIn = (blob: string, requested = [METRIC, MONITOR, LOG], defaultRegion: MapleRegion = "us") =>
+  run(system(defaultRegion).exchange({ blob, requested }));
 
-const notCalled = async () => { throw new Error("this connector's code calls no function of its component"); };
+const notCalled = async () => {
+  throw new Error("this connector's code calls no function of its component");
+};
 const ctx: SystemCtx = { runQuery: notCalled, runMutation: notCalled, runAction: notCalled };
 /** What the component passes with every call, for a connection that sealed that text. */
 const callWith = (blob = '{"region":"us","apiKey":"key","sourceId":null,"sourceSecret":null}') => ({
-  token: system().tokenOf(blob), ctx, connection: "conn-1", caller: { holder: "workflow:w", organization: "org" }, maybeImmutableIds: Option.none<ReadonlyArray<string>>(),
+  token: system().tokenOf(blob),
+  ctx,
+  connection: "conn-1",
+  caller: { holder: "workflow:w", organization: "org" },
+  maybeImmutableIds: Option.none<ReadonlyArray<string>>(),
 });
 
 describe("what the checks in front would refuse too", () => {
   test("no monitor is created for a grant that pins one", async () => {
-    const spec = { namespace: "prod", name: "m", message: "", threshold: 1, operator: "gt" as const, windowSeconds: 60, query: { kind: "raw" as const, expression: "SELECT 1" } };
+    const spec = {
+      namespace: "prod",
+      name: "m",
+      message: "",
+      threshold: 1,
+      operator: "gt" as const,
+      windowSeconds: 60,
+      query: { kind: "raw" as const, expression: "SELECT 1" },
+    };
     expect(await run(system().resources.monitor.create({ ...callWith(), maybeImmutableIds: Option.some(["alrt_9"]), spec }))).toEqual({
-      status: "refused", reason: "The grant pins an existing monitor id, so a new monitor cannot be created.",
+      status: "refused",
+      reason: "The grant pins an existing monitor id, so a new monitor cannot be created.",
     });
     expect(maple.seen).toEqual([]);
   });
 
   test("a service without a name is no log stream", async () => {
-    maple.answers.set("POST /v2/logs/breakdown", () => Response.json({ data: [{ name: " ", value: 3 }, { name: "worker", value: 45 }] }));
-    expect(await run(system().resources.log.list({ ...callWith(), parent: { namespace: "prod" } }))).toEqual([{ id: "prod/worker", namespace: "prod", stream: "worker" }]);
+    maple.answers.set("POST /v2/logs/breakdown", () =>
+      Response.json({
+        data: [
+          { name: " ", value: 3 },
+          { name: "worker", value: 45 },
+        ],
+      }),
+    );
+    expect(await run(system().resources.log.list({ ...callWith(), parent: { namespace: "prod" } }))).toEqual([
+      { id: "prod/worker", namespace: "prod", stream: "worker" },
+    ]);
   });
 });
 
@@ -53,7 +85,8 @@ describe("the text a connection seals", () => {
     expect(await signIn('{"deviceCode":"dev","region":"eu"}')).toEqual({
       credential: {
         blob: `{"region":"eu","apiKey":"${API_KEY}","sourceId":"src_1","sourceSecret":"${SOURCE_SECRET}"}`,
-        maybeExpiresAt: Option.some(expect.any(Number)), refreshable: false,
+        maybeExpiresAt: Option.some(expect.any(Number)),
+        refreshable: false,
       },
       account: { id: "org_maple_1", name: "Acme Observability" },
       covers: [METRIC, MONITOR, LOG],
@@ -63,7 +96,8 @@ describe("the text a connection seals", () => {
 
   test("says that there is no source, where there is none", async () => {
     expect(await signIn('{"deviceCode":"dev"}', [MONITOR], "eu")).toMatchObject({
-      credential: { blob: `{"region":"eu","apiKey":"${API_KEY}","sourceId":null,"sourceSecret":null}` }, covers: [MONITOR],
+      credential: { blob: `{"region":"eu","apiKey":"${API_KEY}","sourceId":null,"sourceSecret":null}` },
+      covers: [MONITOR],
     });
     expect(regions).toEqual(["eu"]);
   });
@@ -76,9 +110,27 @@ describe("the text a connection seals", () => {
     readonly region: MapleRegion;
   }
   const stored: ReadonlyArray<Stored> = [
-    { name: "with a source", blob: '{"region":"eu","apiKey":"key","sourceId":"src_7","sourceSecret":"secret"}', secrets: ["key", "secret"], ended: ["/v2/sources/src_7", "/api/auth/cli/session"], region: "eu" },
-    { name: "without a source", blob: '{"region":"us","apiKey":"key","sourceId":null,"sourceSecret":null}', secrets: ["key"], ended: ["/api/auth/cli/session"], region: "us" },
-    { name: "with an empty source", blob: '{"region":"us","apiKey":"key","sourceId":"","sourceSecret":""}', secrets: ["key"], ended: ["/api/auth/cli/session"], region: "us" },
+    {
+      name: "with a source",
+      blob: '{"region":"eu","apiKey":"key","sourceId":"src_7","sourceSecret":"secret"}',
+      secrets: ["key", "secret"],
+      ended: ["/v2/sources/src_7", "/api/auth/cli/session"],
+      region: "eu",
+    },
+    {
+      name: "without a source",
+      blob: '{"region":"us","apiKey":"key","sourceId":null,"sourceSecret":null}',
+      secrets: ["key"],
+      ended: ["/api/auth/cli/session"],
+      region: "us",
+    },
+    {
+      name: "with an empty source",
+      blob: '{"region":"us","apiKey":"key","sourceId":"","sourceSecret":""}',
+      secrets: ["key"],
+      ended: ["/api/auth/cli/session"],
+      region: "us",
+    },
     { name: "that isn't one", blob: '{"apiKey":"key"}', secrets: [], ended: [], region: "us" },
   ];
   test.each(stored)("is read $name", async ({ blob, secrets, ended, region }) => {
@@ -94,7 +146,9 @@ describe("the text a connection seals", () => {
     const connector = system();
     for (const sourceSecret of ["null", '""']) {
       const input = callWith(`{"region":"us","apiKey":"key","sourceId":"src_7","sourceSecret":${sourceSecret}}`);
-      const failed = expect.objectContaining({ message: "This Maple connection has no managed OTLP source secret; reconnect with metric or log ingest enabled." });
+      const failed = expect.objectContaining({
+        message: "This Maple connection has no managed OTLP source secret; reconnect with metric or log ingest enabled.",
+      });
       const metric = { ...input, id: "prod/a", parts: { namespace: "prod", name: "a" } };
       expect(await run(connector.resources.metric.ingest({ ...metric, samples: [] }))).toEqual({ failed });
       expect(await run(connector.resources.metric.ingestBatch({ ...metric, metrics: [] }))).toEqual({ failed });
@@ -104,7 +158,9 @@ describe("the text a connection seals", () => {
   });
 
   test("is never renewed", async () => {
-    expect(await run(system().refresh({ blob: "" }))).toMatchObject({ failed: { message: "Maple API keys expire after 90 days and cannot be refreshed; sign in again." } });
+    expect(await run(system().refresh({ blob: "" }))).toMatchObject({
+      failed: { message: "Maple API keys expire after 90 days and cannot be refreshed; sign in again." },
+    });
   });
 });
 
@@ -119,15 +175,22 @@ describe("starting a device sign-in", () => {
     const before = Date.now();
     const started = await start({});
     expect(started).toEqual({
-      deviceCode: "dev", userCode: "MAPLE-1", intervalMs: 5000, expiresAt: expect.any(Number),
-      maybeVerificationUrl: Option.some(`${APP}/cli/device`), maybeVerificationUrlComplete: Option.none(),
+      deviceCode: "dev",
+      userCode: "MAPLE-1",
+      intervalMs: 5000,
+      expiresAt: expect.any(Number),
+      maybeVerificationUrl: Option.some(`${APP}/cli/device`),
+      maybeVerificationUrlComplete: Option.none(),
     });
     const { expiresAt } = Schema.decodeUnknownSync(Schema.Struct({ expiresAt: Schema.Number }))(started);
     expect(expiresAt).toBeGreaterThanOrEqual(before + 600_000);
     expect(expiresAt).toBeLessThanOrEqual(Date.now() + 600_000);
   });
 
-  test.each([{ interval: 1, expiresIn: 1 }, { interval: 900, expiresIn: 1800 }])("takes every $interval seconds for $expiresIn", async ({ interval, expiresIn }) => {
+  test.each([
+    { interval: 1, expiresIn: 1 },
+    { interval: 900, expiresIn: 1800 },
+  ])("takes every $interval seconds for $expiresIn", async ({ interval, expiresIn }) => {
     expect(await start({ interval, expiresIn })).toMatchObject({ intervalMs: interval * 1000 });
   });
 
@@ -161,12 +224,19 @@ describe("the hosts of a region", () => {
     const { startMapleDevice, configuredMapleRegion } = await import("../src/component/connector");
     process.env["MAPLE_REGION"] = region;
     const asked: Array<string> = [];
-    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (...call: Parameters<typeof fetch>) => {
-      asked.push(new Request(...call).url);
-      throw new Error("the tests reach nothing outside this machine");
-    }, { preconnect: () => {} }));
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        async (...call: Parameters<typeof fetch>) => {
+          asked.push(new Request(...call).url);
+          throw new Error("the tests reach nothing outside this machine");
+        },
+        { preconnect: () => {} },
+      ),
+    );
     try {
-      expect(await run(startMapleDevice(configuredMapleRegion()))).toMatchObject({ failed: { message: "Maple didn't answer POST /api/auth/cli/device", maybeCode: Option.some("mapleUnusable") } });
+      expect(await run(startMapleDevice(configuredMapleRegion()))).toMatchObject({
+        failed: { message: "Maple didn't answer POST /api/auth/cli/device", maybeCode: Option.some("mapleUnusable") },
+      });
     } finally {
       fetchSpy.mockRestore();
       delete process.env["MAPLE_REGION"];
@@ -188,7 +258,15 @@ describe("the hosts of a region", () => {
 
 test("Maple silent for 20 seconds didn't answer", async () => {
   const { promise: asked, resolve: ask } = Promise.withResolvers<void>();
-  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(() => { ask(); return new Promise<Response>(() => {}); }, { preconnect: () => {} }));
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      () => {
+        ask();
+        return new Promise<Response>(() => {});
+      },
+      { preconnect: () => {} },
+    ),
+  );
   jest.useFakeTimers();
   try {
     const answer = run(system().startDevice("us"));

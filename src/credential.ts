@@ -21,11 +21,7 @@ const ABILITIES: Readonly<Record<MapleResourceKey, string>> = {
   "observability/log": "read log streams and create one private Maple OTLP source to ingest logs",
 };
 
-const ORDER: ReadonlyArray<MapleResourceKey> = [
-  "observability/metric",
-  "observability/monitor",
-  "observability/log",
-];
+const ORDER: ReadonlyArray<MapleResourceKey> = ["observability/metric", "observability/monitor", "observability/log"];
 
 /** The resource types a legacy connection stored without an explicit requested list serves. */
 export const LEGACY_RESOURCES: ReadonlyArray<RequestedResource> = [
@@ -43,10 +39,7 @@ const refOf = (key: MapleResourceKey): RequestedResource => {
 
 /** Whether any requested resource requires a managed Maple OTLP ingest source. */
 export function needsIngestSource(requested: ReadonlyArray<RequestedResource>): boolean {
-  return requested.some(
-    ({ provider, resourceType }) =>
-      provider === "observability" && (resourceType === "metric" || resourceType === "log"),
-  );
+  return requested.some(({ provider, resourceType }) => provider === "observability" && (resourceType === "metric" || resourceType === "log"));
 }
 
 /**
