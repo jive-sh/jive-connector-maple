@@ -1,6 +1,6 @@
-import { Effect, Option, Schema } from "effect";
+import { Array as Arr, Effect, Option, Schema } from "effect";
 import type { LogIngestEntry, LogSeverity, MetricBatchItem, MetricKind, MetricSample } from "jive-resource-provider-observability";
-import { MapleFailure } from "./failure";
+import { mapleFailed, type MapleFailure } from "./failure";
 
 export const OTLP_SCOPE_NAME = "jive-connector-maple";
 
@@ -28,123 +28,61 @@ export function otlpSeverityToLogSeverity(severityNumber: number, severityText: 
   return "debug";
 }
 
-interface OtlpKeyValue {
-  readonly key: string;
-  readonly value: { readonly stringValue: string };
-}
-
 /** Converts epoch milliseconds to a 64-bit decimal nanosecond string required by Maple's OTLP/JSON decoder. */
 export function toUnixNanoString(timestampMs: number): string {
   return String(BigInt(Math.round(timestampMs)) * 1_000_000n);
 }
 
-/** Builds non-empty OTLP string attributes without `null` values or empty `{}` `AnyValue`s. */
-export function toOtlpAttributes(attributes: Readonly<Record<string, string>> | undefined): Array<OtlpKeyValue> {
-  if (attributes === undefined) return [];
-  const entries: Array<OtlpKeyValue> = [];
-  for (const [key, value] of Object.entries(attributes)) {
-    if (key === "") continue;
-    entries.push({ key, value: { stringValue: value } });
+/** The `attributes` field of a data point or log record: non-empty OTLP string attributes, or no field where there are none. */
+function attributesField(maybeAttributes: Option.Option<Readonly<Record<string, string>>>) {
+  const attributes = Object.entries(Option.getOrElse(maybeAttributes, () => ({})))
+    .filter(([key]) => key !== "")
+    .map(([key, value]) => ({ key, value: { stringValue: value } }));
+  return attributes.length > 0 ? { attributes } : {};
+}
+
+const toNumberDataPoint = (sample: MetricSample) => ({
+  timeUnixNano: toUnixNanoString(sample.timestamp),
+  asDouble: sample.value,
+  ...attributesField(Option.fromUndefinedOr(sample.attributes)),
+});
+
+const toHistogramDataPoint = (sample: MetricSample) => ({
+  timeUnixNano: toUnixNanoString(sample.timestamp),
+  count: "1",
+  sum: sample.value,
+  bucketCounts: ["1"],
+  explicitBounds: [],
+  ...attributesField(Option.fromUndefinedOr(sample.attributes)),
+});
+
+/** The field an OTLP metric of that kind holds its data points in. */
+function dataOf(kind: MetricKind, samples: ReadonlyArray<MetricSample>) {
+  switch (kind) {
+    case "gauge":
+      return { gauge: { dataPoints: samples.map(toNumberDataPoint) } };
+    case "counter":
+      return { sum: { aggregationTemporality: 1, isMonotonic: true, dataPoints: samples.map(toNumberDataPoint) } };
+    case "histogram":
+      return { histogram: { aggregationTemporality: 1, dataPoints: samples.map(toHistogramDataPoint) } };
   }
-  return entries;
 }
 
-interface OtlpNumberDataPoint {
-  readonly timeUnixNano: string;
-  readonly asDouble: number;
-  readonly attributes?: ReadonlyArray<OtlpKeyValue>;
-}
-
-interface OtlpHistogramDataPoint {
-  readonly timeUnixNano: string;
-  readonly count: string;
-  readonly sum: number;
-  readonly bucketCounts: ReadonlyArray<string>;
-  readonly explicitBounds: ReadonlyArray<number>;
-  readonly attributes?: ReadonlyArray<OtlpKeyValue>;
-}
-
-interface OtlpMetric {
-  readonly name: string;
-  readonly unit?: string;
-  readonly gauge?: { readonly dataPoints: ReadonlyArray<OtlpNumberDataPoint> };
-  readonly sum?: {
-    readonly aggregationTemporality: 1;
-    readonly isMonotonic: true;
-    readonly dataPoints: ReadonlyArray<OtlpNumberDataPoint>;
-  };
-  readonly histogram?: {
-    readonly aggregationTemporality: 1;
-    readonly dataPoints: ReadonlyArray<OtlpHistogramDataPoint>;
-  };
-}
-
-function toNumberDataPoint(sample: MetricSample): OtlpNumberDataPoint {
-  const attrs = toOtlpAttributes(sample.attributes);
-  return {
-    timeUnixNano: toUnixNanoString(sample.timestamp),
-    asDouble: sample.value,
-    ...(attrs.length > 0 ? { attributes: attrs } : {}),
-  };
-}
-
-function toHistogramDataPoint(sample: MetricSample): OtlpHistogramDataPoint {
-  const attrs = toOtlpAttributes(sample.attributes);
-  return {
-    timeUnixNano: toUnixNanoString(sample.timestamp),
-    count: "1",
-    sum: sample.value,
-    bucketCounts: ["1"],
-    explicitBounds: [],
-    ...(attrs.length > 0 ? { attributes: attrs } : {}),
-  };
-}
+/** One OTLP metric for each kind of sample the item has, in the order the kinds first appear. */
+const toOtlpMetrics = (item: MetricBatchItem) => {
+  const maybeUnit = Option.filter(Option.fromUndefinedOr(item.unit), (unit) => unit !== "");
+  return Arr.dedupe(item.samples.map(({ kind }) => kind)).map((kind) => ({
+    name: item.name,
+    ...Option.match(maybeUnit, { onNone: () => ({}), onSome: (unit) => ({ unit }) }),
+    ...dataOf(kind, item.samples.filter((sample) => sample.kind === kind)),
+  }));
+};
 
 /** Builds an OTLP/HTTP JSON `ExportMetricsServiceRequest` body (`resourceMetrics` camelCase root). */
 export function buildOtlpMetricsPayload(input: {
   readonly namespace: string;
   readonly items: ReadonlyArray<MetricBatchItem>;
 }) {
-  const metrics: Array<OtlpMetric> = [];
-  for (const item of input.items) {
-    if (item.samples.length === 0) continue;
-    const byKind = new Map<MetricKind, Array<MetricSample>>();
-    for (const sample of item.samples) {
-      const existing = byKind.get(sample.kind);
-      if (existing === undefined) byKind.set(sample.kind, [sample]);
-      else existing.push(sample);
-    }
-    const unitField = item.unit !== undefined && item.unit !== "" ? { unit: item.unit } : {};
-    for (const [kind, samples] of byKind) {
-      if (kind === "gauge") {
-        metrics.push({
-          name: item.name,
-          ...unitField,
-          gauge: { dataPoints: samples.map(toNumberDataPoint) },
-        });
-      } else if (kind === "counter") {
-        metrics.push({
-          name: item.name,
-          ...unitField,
-          sum: {
-            aggregationTemporality: 1,
-            isMonotonic: true,
-            dataPoints: samples.map(toNumberDataPoint),
-          },
-        });
-      } else {
-        metrics.push({
-          name: item.name,
-          ...unitField,
-          histogram: {
-            aggregationTemporality: 1,
-            dataPoints: samples.map(toHistogramDataPoint),
-          },
-        });
-      }
-    }
-  }
-
   return {
     resourceMetrics: [
       {
@@ -157,7 +95,7 @@ export function buildOtlpMetricsPayload(input: {
         scopeMetrics: [
           {
             scope: { name: OTLP_SCOPE_NAME },
-            metrics,
+            metrics: input.items.flatMap(toOtlpMetrics),
           },
         ],
       },
@@ -174,14 +112,13 @@ export function buildOtlpLogsPayload(input: {
   const logRecords = input.entries.map((entry) => {
     const severity = LOG_SEVERITY_TO_OTLP[entry.severity];
     const timeUnixNano = toUnixNanoString(entry.timestamp);
-    const attrs = toOtlpAttributes(entry.attributes);
     return {
       timeUnixNano,
       observedTimeUnixNano: timeUnixNano,
       severityNumber: severity.number,
       severityText: severity.text,
       body: { stringValue: entry.body },
-      ...(attrs.length > 0 ? { attributes: attrs } : {}),
+      ...attributesField(Option.fromUndefinedOr(entry.attributes)),
     };
   });
 
@@ -208,18 +145,15 @@ export function buildOtlpLogsPayload(input: {
 const NumericOrStringCount = Schema.Union([Schema.Number, Schema.String]);
 
 const OtlpPartialSuccessResponse = Schema.fromJsonString(Schema.Struct({
-  partialSuccess: Schema.optionalKey(Schema.Struct({
-    rejectedDataPoints: Schema.optionalKey(NumericOrStringCount),
-    rejectedLogRecords: Schema.optionalKey(NumericOrStringCount),
-    errorMessage: Schema.optionalKey(Schema.String),
+  partialSuccess: Schema.OptionFromOptionalKey(Schema.Struct({
+    rejectedDataPoints: Schema.OptionFromOptionalKey(NumericOrStringCount),
+    rejectedLogRecords: Schema.OptionFromOptionalKey(NumericOrStringCount),
+    errorMessage: Schema.OptionFromOptionalKey(Schema.String),
   })),
 }));
 
-const toCount = (value: number | string | undefined): number => {
-  if (value === undefined) return 0;
-  const parsed = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-};
+const toCount = (maybeCount: Option.Option<number | string>): number =>
+  Option.getOrElse(Option.filter(Option.map(maybeCount, Number), Number.isFinite), () => 0);
 
 /** Fails if an OTLP HTTP 2xx response reports any rejected data points or log records in `partialSuccess`. */
 export function checkOtlpPartialSuccess(
@@ -227,17 +161,16 @@ export function checkOtlpPartialSuccess(
   signal: "metrics" | "logs",
 ): Effect.Effect<void, MapleFailure> {
   if (responseText.trim() === "") return Effect.void;
-  const maybeParsed = Schema.decodeUnknownOption(OtlpPartialSuccessResponse)(responseText);
-  if (Option.isNone(maybeParsed)) return Effect.void;
-  const partial = maybeParsed.value.partialSuccess;
-  if (partial === undefined) return Effect.void;
+  const maybePartial = Option.flatMap(Schema.decodeUnknownOption(OtlpPartialSuccessResponse)(responseText), ({ partialSuccess }) => partialSuccess);
+  if (Option.isNone(maybePartial)) return Effect.void;
+  const partial = maybePartial.value;
   const rejected = signal === "metrics"
     ? toCount(partial.rejectedDataPoints)
     : toCount(partial.rejectedLogRecords);
   if (rejected > 0) {
-    const detail = partial.errorMessage && partial.errorMessage.trim() !== "" ? `: ${partial.errorMessage}` : "";
+    const detail = Option.match(Option.filter(partial.errorMessage, (message) => message.trim() !== ""), { onNone: () => "", onSome: (message) => `: ${message}` });
     const noun = signal === "metrics" ? "metric data point(s)" : "log record(s)";
-    return Effect.fail(new MapleFailure({ message: `Maple rejected ${rejected} ${noun}${detail}` }));
+    return Effect.fail(mapleFailed(`Maple rejected ${rejected} ${noun}${detail}`));
   }
   return Effect.void;
 }

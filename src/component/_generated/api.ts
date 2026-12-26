@@ -13,6 +13,7 @@ import type * as connector from "../connector.js";
 import type * as deviceSignIn from "../deviceSignIn.js";
 import type * as logs from "../logs.js";
 import type * as maple_answers from "../maple/answers.js";
+import type * as maple_call from "../maple/call.js";
 import type * as maple_failure from "../maple/failure.js";
 import type * as maple_http_impl from "../maple/http/impl.js";
 import type * as maple_http_interface from "../maple/http/interface.js";
@@ -39,6 +40,7 @@ const fullApi: ApiFromModules<{
   deviceSignIn: typeof deviceSignIn;
   logs: typeof logs;
   "maple/answers": typeof maple_answers;
+  "maple/call": typeof maple_call;
   "maple/failure": typeof maple_failure;
   "maple/http/impl": typeof maple_http_impl;
   "maple/http/interface": typeof maple_http_interface;

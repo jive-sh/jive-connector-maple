@@ -1,14 +1,8 @@
-import { Clock, Effect, Result, Schema } from "effect";
-import type {
-  MetricAggregation,
-  MetricBatchItem,
-  MetricKind,
-  MetricResource,
-  MetricSample,
-  MetricSeries,
-} from "jive-resource-provider-observability";
-import { decoded, succeeded, unexpected } from "./answers";
-import { MapleFailure } from "./failure";
+import { Array as Arr, Clock, Effect, Option, Result, Schema } from "effect";
+import type { MetricBatchItem, MetricKind, MetricResource, MetricSample } from "jive-resource-provider-observability";
+import { PAGE_FIELDS, decoded, nextCursorOf, succeeded, unexpected } from "./answers";
+import { partOf, sourceSecretOf, type AnswerOf, type CallOf } from "./call";
+import { mapleFailed, type MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
 import { buildOtlpMetricsPayload, checkOtlpPartialSuccess } from "./otlp";
 import { buildPromqlQuery, parsePrometheusMatrix } from "./promql";
@@ -20,19 +14,19 @@ const MAX_CATALOG_PAGES = 20;
 const V2MetricEntry = Schema.Struct({
   name: Schema.String,
   type: Schema.String,
-  service_name: Schema.optionalKey(Schema.String),
-  unit: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  service_name: Schema.OptionFromOptionalKey(Schema.String),
+  unit: Schema.OptionFromOptionalNullOr(Schema.String),
 });
+const encodeUnit = Schema.encodeSync(Schema.Struct({ unit: Schema.OptionFromNullOr(Schema.String) }));
 
 const V2MetricListResponse = Schema.fromJsonString(Schema.Struct({
   data: Schema.Array(V2MetricEntry),
-  has_more: Schema.optionalKey(Schema.Boolean),
-  next_cursor: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  ...PAGE_FIELDS,
 }));
 
 const V2MetricTimeseriesResponse = Schema.fromJsonString(Schema.Struct({
   series: Schema.Array(Schema.Struct({
-    group: Schema.NullOr(Schema.String),
+    group: Schema.OptionFromNullOr(Schema.String),
     points: Schema.Array(Schema.Struct({
       timestamp: Schema.String,
       value: Schema.Number,
@@ -68,19 +62,8 @@ function toMetricResource(namespace: string, entry: typeof V2MetricEntry.Type): 
     namespace,
     name: entry.name,
     kind: mapleTypeToMetricKind(entry.type),
-    unit: entry.unit !== undefined && entry.unit !== null && entry.unit !== "" ? entry.unit : null,
+    ...encodeUnit({ unit: Option.filter(entry.unit, (unit) => unit !== "") }),
   };
-}
-
-function requireSourceSecret(token: MapleToken): Effect.Effect<string, MapleFailure> {
-  if (token.sourceSecret === null || token.sourceSecret === "") {
-    return Effect.fail(
-      new MapleFailure({
-        message: "This Maple connection has no managed OTLP source secret; reconnect with metric or log ingest enabled.",
-      }),
-    );
-  }
-  return Effect.succeed(token.sourceSecret);
 }
 
 /** Lists metrics observed under `namespace` over the last 30 days. */
@@ -97,25 +80,23 @@ export function* list({
   const endTime = new Date(now).toISOString();
 
   const seen = new Map<string, MetricResource>();
-  let cursor: string | null = null;
+  let maybeCursor = Option.none<string>();
   for (let page = 0; page < MAX_CATALOG_PAGES; page += 1) {
-    const query: Record<string, string> = {
+    const query = {
       start_time: startTime,
       end_time: endTime,
       service_name: namespace,
       limit: String(CATALOG_LIMIT),
-      ...(cursor !== null ? { cursor } : {}),
+      ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
     };
-    const answer = yield* http.api({ apiKey: token.apiKey, method: "GET", path: ["metrics"], query });
+    const answer = yield* http.read({ apiKey: token.apiKey, path: ["metrics"], query });
     if (!succeeded(answer)) return yield* unexpected({ answer, doing: "listing Maple metrics" });
     const body = yield* decoded({ schema: V2MetricListResponse, answer, doing: "listing Maple metrics" });
     for (const entry of body.data) {
       if (!seen.has(entry.name)) seen.set(entry.name, toMetricResource(namespace, entry));
     }
-    if (!body.has_more || body.next_cursor === undefined || body.next_cursor === null || body.next_cursor === "") {
-      break;
-    }
-    cursor = body.next_cursor;
+    maybeCursor = nextCursorOf(body);
+    if (Option.isNone(maybeCursor)) break;
   }
   return [...seen.values()];
 }
@@ -132,11 +113,10 @@ function* findCatalogEntry({
   readonly name: string;
   readonly startTime: string;
   readonly endTime: string;
-}): Effect.fn.Return<typeof V2MetricEntry.Type | null, MapleFailure, MapleHttp> {
+}): Effect.fn.Return<Option.Option<typeof V2MetricEntry.Type>, MapleFailure, MapleHttp> {
   const http = yield* MapleHttp;
-  const answer = yield* http.api({
+  const answer = yield* http.read({
     apiKey: token.apiKey,
-    method: "GET",
     path: ["metrics"],
     query: {
       start_time: startTime,
@@ -152,7 +132,7 @@ function* findCatalogEntry({
     answer,
     doing: `looking up Maple metric "${name}"`,
   });
-  return body.data.find((entry) => entry.name === name) ?? null;
+  return Arr.findFirst(body.data, (entry) => entry.name === name);
 }
 
 /** Reads one metric's catalog entry in `namespace`, or returns `missing`. */
@@ -164,18 +144,18 @@ export function* get({
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
 }): Effect.fn.Return<{ readonly status: "found"; readonly resource: MetricResource } | { readonly status: "missing" }, MapleFailure, MapleHttp> {
-  const namespace = parts["namespace"] ?? "";
-  const name = parts["name"] ?? "";
+  const namespace = yield* partOf(parts, "namespace");
+  const name = yield* partOf(parts, "name");
   const now = yield* Clock.currentTimeMillis;
-  const entry = yield* findCatalogEntry({
+  const maybeEntry = yield* findCatalogEntry({
     token,
     namespace,
     name,
     startTime: new Date(now - CATALOG_WINDOW_MS).toISOString(),
     endTime: new Date(now).toISOString(),
   });
-  if (entry === null) return { status: "missing" };
-  return { status: "found", resource: toMetricResource(namespace, entry) };
+  if (Option.isNone(maybeEntry)) return { status: "missing" };
+  return { status: "found", resource: toMetricResource(namespace, maybeEntry.value) };
 }
 
 /** Ingests samples for a single metric into Maple via OTLP/HTTP JSON. */
@@ -189,10 +169,10 @@ export function* ingest({
   readonly parts: Readonly<Record<string, string>>;
   readonly samples: ReadonlyArray<MetricSample>;
 }): Effect.fn.Return<{ readonly status: "accepted"; readonly count: number }, MapleFailure, MapleHttp> {
-  const sourceSecret = yield* requireSourceSecret(token);
+  const sourceSecret = yield* sourceSecretOf(token);
   if (samples.length === 0) return { status: "accepted", count: 0 };
-  const namespace = parts["namespace"] ?? "";
-  const name = parts["name"] ?? "";
+  const namespace = yield* partOf(parts, "namespace");
+  const name = yield* partOf(parts, "name");
   const http = yield* MapleHttp;
   const payload = buildOtlpMetricsPayload({ namespace, items: [{ name, samples: [...samples] }] });
   const answer = yield* http.ingest({ sourceSecret, path: ["metrics"], body: payload });
@@ -212,10 +192,10 @@ export function* ingestBatch({
   readonly parts: Readonly<Record<string, string>>;
   readonly metrics: ReadonlyArray<MetricBatchItem>;
 }): Effect.fn.Return<{ readonly status: "accepted"; readonly count: number }, MapleFailure, MapleHttp> {
-  const sourceSecret = yield* requireSourceSecret(token);
+  const sourceSecret = yield* sourceSecretOf(token);
   const totalCount = metrics.reduce((sum, item) => sum + item.samples.length, 0);
   if (totalCount === 0) return { status: "accepted", count: 0 };
-  const namespace = parts["namespace"] ?? "";
+  const namespace = yield* partOf(parts, "namespace");
   const http = yield* MapleHttp;
   const payload = buildOtlpMetricsPayload({ namespace, items: metrics });
   const answer = yield* http.ingest({ sourceSecret, path: ["metrics"], body: payload });
@@ -225,59 +205,42 @@ export function* ingestBatch({
 }
 
 /** Queries a metric time series using Maple's typed timeseries API or PromQL for multi-label filters/grouping. */
-export function* query({
-  token,
-  parts,
-  from,
-  to,
-  aggregation,
-  stepSeconds,
-  filter,
-  groupBy,
-}: {
-  readonly token: MapleToken;
-  readonly id: string;
-  readonly parts: Readonly<Record<string, string>>;
-  readonly from: number;
-  readonly to: number;
-  readonly aggregation: MetricAggregation;
-  readonly stepSeconds?: number;
-  readonly filter?: Readonly<Record<string, string>>;
-  readonly groupBy?: ReadonlyArray<string>;
-}): Effect.fn.Return<{ readonly status: "queried"; readonly series: Array<MetricSeries> }, MapleFailure, MapleHttp> {
+export function* query(asked: CallOf<"metric", "query">): Effect.fn.Return<AnswerOf<"metric", "query">, MapleFailure, MapleHttp> {
+  const { token, parts, from, to, aggregation } = asked;
   if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) {
-    return yield* new MapleFailure({ message: "Metric query requires finite timestamps with `to` greater than `from`." });
+    return yield* mapleFailed("Metric query requires finite timestamps with `to` greater than `from`.");
   }
-  const namespace = parts["namespace"] ?? "";
-  const name = parts["name"] ?? "";
+  const namespace = yield* partOf(parts, "namespace");
+  const name = yield* partOf(parts, "name");
   const startTime = new Date(from).toISOString();
   const endTime = new Date(to).toISOString();
   const http = yield* MapleHttp;
 
-  const catalogEntry = yield* findCatalogEntry({ token, namespace, name, startTime, endTime });
-  const metricType: MapleMetricType = catalogEntry === null ? "gauge" : normalizeMapleMetricType(catalogEntry.type);
+  const maybeCatalogEntry = yield* findCatalogEntry({ token, namespace, name, startTime, endTime });
+  const metricType: MapleMetricType = Option.match(maybeCatalogEntry, { onNone: () => "gauge", onSome: ({ type }) => normalizeMapleMetricType(type) });
 
-  const hasFilter = filter !== undefined && Object.keys(filter).length > 0;
-  const hasMultiGroupBy = groupBy !== undefined && groupBy.length > 1;
+  const filter = Option.getOrElse(Option.fromUndefinedOr(asked.filter), () => ({}));
+  const groupBy = Option.getOrElse(Option.fromUndefinedOr(asked.groupBy), (): ReadonlyArray<string> => []);
+  const maybeStep = Option.map(
+    Option.filter(Option.fromUndefinedOr(asked.stepSeconds), (seconds) => Number.isFinite(seconds) && seconds >= 1),
+    Math.round,
+  );
 
-  if (hasFilter || hasMultiGroupBy) {
-    const defaultStep = Math.max(15, Math.round((to - from) / 1000 / 60));
-    const resolvedStep = stepSeconds !== undefined && Number.isFinite(stepSeconds) && stepSeconds >= 1
-      ? Math.round(stepSeconds)
-      : defaultStep;
+  if (Object.keys(filter).length > 0 || groupBy.length > 1) {
+    const resolvedStep = Option.getOrElse(maybeStep, () => Math.max(15, Math.round((to - from) / 1000 / 60)));
     const built = buildPromqlQuery({
       namespace,
       name,
       metricType,
       aggregation,
-      ...(filter === undefined ? {} : { filter }),
-      ...(groupBy === undefined ? {} : { groupBy }),
+      filter,
+      groupBy,
       stepSeconds: resolvedStep,
     });
     if (Result.isFailure(built)) {
-      return yield* new MapleFailure({ message: built.failure });
+      return yield* mapleFailed(built.failure);
     }
-    const answer = yield* http.apiForm({
+    const answer = yield* http.sendForm({
       apiKey: token.apiKey,
       path: ["metrics", "prometheus", "api", "v1", "query_range"],
       form: {
@@ -294,7 +257,8 @@ export function* query({
     return { status: "queried", series };
   }
 
-  const singleGroupBy = groupBy !== undefined && groupBy.length === 1 ? groupBy[0] : undefined;
+  // At most one, since more go through PromQL.
+  const maybeGroupBy = Arr.head(groupBy);
   const body = {
     start_time: startTime,
     end_time: endTime,
@@ -304,19 +268,15 @@ export function* query({
       metric_type: metricType,
       service_name: namespace,
     },
-    ...(stepSeconds !== undefined && Number.isFinite(stepSeconds) && stepSeconds >= 1
-      ? { bucket_seconds: Math.round(stepSeconds) }
-      : {}),
-    ...(singleGroupBy !== undefined
-      ? { group_by: "attribute", group_by_attribute_key: singleGroupBy }
-      : {}),
+    ...Option.match(maybeStep, { onNone: () => ({}), onSome: (seconds) => ({ bucket_seconds: seconds }) }),
+    ...Option.match(maybeGroupBy, { onNone: () => ({}), onSome: (key) => ({ group_by: "attribute", group_by_attribute_key: key }) }),
   };
 
-  const answer = yield* http.api({
+  const answer = yield* http.send({
     apiKey: token.apiKey,
     method: "POST",
     path: ["metrics", "timeseries"],
-    body,
+    maybeBody: Option.some(body),
   });
   if (!succeeded(answer)) {
     return yield* unexpected({ answer, doing: `querying Maple metric "${name}"` });
@@ -326,13 +286,9 @@ export function* query({
     answer,
     doing: `querying Maple metric "${name}"`,
   });
-  const series: Array<MetricSeries> = parsed.series.map((entry) => ({
-    attributes:
-      entry.group !== null
-        ? singleGroupBy !== undefined
-          ? { [singleGroupBy]: entry.group }
-          : { group: entry.group }
-        : {},
+  const attribute = Option.getOrElse(maybeGroupBy, () => "group");
+  const series = parsed.series.map((entry) => ({
+    attributes: Option.match(entry.group, { onNone: () => ({}), onSome: (group) => ({ [attribute]: group }) }),
     points: entry.points
       .map((point) => ({ timestamp: Date.parse(point.timestamp), value: point.value }))
       .filter((point) => Number.isFinite(point.timestamp) && Number.isFinite(point.value)),

@@ -1,12 +1,8 @@
-import { Clock, Effect, Schema } from "effect";
-import type {
-  LogEntry,
-  LogIngestEntry,
-  LogSeverity,
-  LogStreamResource,
-} from "jive-resource-provider-observability";
+import { Clock, Effect, Option, Schema } from "effect";
+import type { LogIngestEntry, LogStreamResource } from "jive-resource-provider-observability";
 import { decoded, succeeded, unexpected } from "./answers";
-import { MapleFailure } from "./failure";
+import { partOf, sourceSecretOf, type AnswerOf, type CallOf } from "./call";
+import { mapleFailed, type MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
 import {
   LOG_SEVERITY_TO_OTLP,
@@ -32,22 +28,13 @@ const V2LogSearchResponse = Schema.fromJsonString(Schema.Struct({
     severity_number: Schema.Number,
     service_name: Schema.String,
     body: Schema.String,
-    log_attributes: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
-    resource_attributes: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    log_attributes: Schema.OptionFromOptionalKey(Schema.Record(Schema.String, Schema.String)),
+    resource_attributes: Schema.OptionFromOptionalKey(Schema.Record(Schema.String, Schema.String)),
   })),
-  next_cursor: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  next_cursor: Schema.OptionFromOptionalNullOr(Schema.String),
 }));
 
-function requireSourceSecret(token: MapleToken): Effect.Effect<string, MapleFailure> {
-  if (token.sourceSecret === null || token.sourceSecret === "") {
-    return Effect.fail(
-      new MapleFailure({
-        message: "This Maple connection has no managed OTLP source secret; reconnect with metric or log ingest enabled.",
-      }),
-    );
-  }
-  return Effect.succeed(token.sourceSecret);
-}
+const encodeCursor = Schema.encodeSync(Schema.Struct({ cursor: Schema.OptionFromNullOr(Schema.String) }));
 
 /** Lists log streams (services) observed under `namespace` over the last 30 days. */
 export function* list({
@@ -59,18 +46,18 @@ export function* list({
 }): Effect.fn.Return<Array<LogStreamResource>, MapleFailure, MapleHttp> {
   const http = yield* MapleHttp;
   const now = yield* Clock.currentTimeMillis;
-  const answer = yield* http.api({
+  const answer = yield* http.send({
     apiKey: token.apiKey,
     method: "POST",
     path: ["logs", "breakdown"],
-    body: {
+    maybeBody: Option.some({
       start_time: new Date(now - STREAM_WINDOW_MS).toISOString(),
       end_time: new Date(now).toISOString(),
       aggregation: "count",
       group_by: "service",
       filters: { service_namespace: namespace },
       limit: MAX_LIMIT,
-    },
+    }),
   });
   if (!succeeded(answer)) return yield* unexpected({ answer, doing: "listing Maple log streams" });
   const body = yield* decoded({ schema: V2LogBreakdownResponse, answer, doing: "listing Maple log streams" });
@@ -92,15 +79,15 @@ export function* get({
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
 }): Effect.fn.Return<{ readonly status: "found"; readonly resource: LogStreamResource } | { readonly status: "missing" }, MapleFailure, MapleHttp> {
-  const namespace = parts["namespace"] ?? "";
-  const stream = parts["stream"] ?? "";
+  const namespace = yield* partOf(parts, "namespace");
+  const stream = yield* partOf(parts, "stream");
   const http = yield* MapleHttp;
   const now = yield* Clock.currentTimeMillis;
-  const answer = yield* http.api({
+  const answer = yield* http.send({
     apiKey: token.apiKey,
     method: "POST",
     path: ["logs", "search"],
-    body: {
+    maybeBody: Option.some({
       start_time: new Date(now - STREAM_WINDOW_MS).toISOString(),
       end_time: new Date(now).toISOString(),
       limit: 1,
@@ -108,7 +95,7 @@ export function* get({
         service_namespace: namespace,
         service_name: stream,
       },
-    },
+    }),
   });
   if (!succeeded(answer)) return yield* unexpected({ answer, doing: `checking Maple log stream "${stream}"` });
   const body = yield* decoded({ schema: V2LogSearchResponse, answer, doing: `checking Maple log stream "${stream}"` });
@@ -134,10 +121,10 @@ export function* ingest({
   readonly parts: Readonly<Record<string, string>>;
   readonly entries: ReadonlyArray<LogIngestEntry>;
 }): Effect.fn.Return<{ readonly status: "accepted"; readonly count: number }, MapleFailure, MapleHttp> {
-  const sourceSecret = yield* requireSourceSecret(token);
+  const sourceSecret = yield* sourceSecretOf(token);
   if (entries.length === 0) return { status: "accepted", count: 0 };
-  const namespace = parts["namespace"] ?? "";
-  const stream = parts["stream"] ?? "";
+  const namespace = yield* partOf(parts, "namespace");
+  const stream = yield* partOf(parts, "stream");
   const http = yield* MapleHttp;
   const payload = buildOtlpLogsPayload({ namespace, stream, entries });
   const answer = yield* http.ingest({ sourceSecret, path: ["logs"], body: payload });
@@ -147,73 +134,45 @@ export function* ingest({
 }
 
 /** Searches log entries for `namespace/stream` with optional text search, minimum severity, limit, and cursor. */
-export function* query({
-  token,
-  parts,
-  from,
-  to,
-  search,
-  severity,
-  limit,
-  cursor,
-}: {
-  readonly token: MapleToken;
-  readonly id: string;
-  readonly parts: Readonly<Record<string, string>>;
-  readonly from: number;
-  readonly to: number;
-  readonly search?: string;
-  readonly severity?: LogSeverity;
-  readonly limit?: number;
-  readonly cursor?: string;
-}): Effect.fn.Return<{
-  readonly status: "listed";
-  readonly entries: Array<LogEntry>;
-  readonly cursor: string | null;
-}, MapleFailure, MapleHttp> {
+export function* query(asked: CallOf<"log", "query">): Effect.fn.Return<AnswerOf<"log", "query">, MapleFailure, MapleHttp> {
+  const { token, parts, from, to } = asked;
   if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) {
-    return yield* new MapleFailure({ message: "Log query requires finite timestamps with `to` greater than `from`." });
+    return yield* mapleFailed("Log query requires finite timestamps with `to` greater than `from`.");
   }
-  const namespace = parts["namespace"] ?? "";
-  const stream = parts["stream"] ?? "";
+  const namespace = yield* partOf(parts, "namespace");
+  const stream = yield* partOf(parts, "stream");
   const http = yield* MapleHttp;
 
-  const filters: Record<string, unknown> = {
-    service_namespace: namespace,
-    service_name: stream,
-  };
-  if (search !== undefined && search.trim() !== "") {
-    filters["body_search"] = search.trim();
-  }
-  if (severity !== undefined) {
-    filters["minimum_severity"] = LOG_SEVERITY_TO_OTLP[severity].number;
-  }
-
-  const body: Record<string, unknown> = {
+  const maybeSearch = Option.filter(Option.fromUndefinedOr(asked.search), (search) => search.trim() !== "");
+  const maybeSeverity = Option.fromUndefinedOr(asked.severity);
+  const maybeLimit = Option.filter(Option.fromUndefinedOr(asked.limit), Number.isFinite);
+  const maybeCursor = Option.filter(Option.fromUndefinedOr(asked.cursor), (cursor) => cursor !== "");
+  const body = {
     start_time: new Date(from).toISOString(),
     end_time: new Date(to).toISOString(),
-    filters,
+    filters: {
+      service_namespace: namespace,
+      service_name: stream,
+      ...Option.match(maybeSearch, { onNone: () => ({}), onSome: (search) => ({ body_search: search.trim() }) }),
+      ...Option.match(maybeSeverity, { onNone: () => ({}), onSome: (severity) => ({ minimum_severity: LOG_SEVERITY_TO_OTLP[severity].number }) }),
+    },
+    ...Option.match(maybeLimit, { onNone: () => ({}), onSome: (limit) => ({ limit: Math.min(MAX_LIMIT, Math.max(1, Math.round(limit))) }) }),
+    ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
   };
-  if (limit !== undefined && Number.isFinite(limit)) {
-    body["limit"] = Math.min(MAX_LIMIT, Math.max(1, Math.round(limit)));
-  }
-  if (cursor !== undefined && cursor !== "") {
-    body["cursor"] = cursor;
-  }
 
-  const answer = yield* http.api({ apiKey: token.apiKey, method: "POST", path: ["logs", "search"], body });
+  const answer = yield* http.send({ apiKey: token.apiKey, method: "POST", path: ["logs", "search"], maybeBody: Option.some(body) });
   if (!succeeded(answer)) return yield* unexpected({ answer, doing: `searching Maple logs for "${stream}"` });
   const parsed = yield* decoded({ schema: V2LogSearchResponse, answer, doing: `searching Maple logs for "${stream}"` });
 
-  const entries: Array<LogEntry> = parsed.data.map((row) => {
+  const entries = parsed.data.map((row) => {
     const parsedTs = Date.parse(row.timestamp);
     return {
       timestamp: Number.isFinite(parsedTs) ? parsedTs : from,
       severity: otlpSeverityToLogSeverity(row.severity_number, row.severity_text),
       body: row.body,
       attributes: {
-        ...(row.resource_attributes ?? {}),
-        ...(row.log_attributes ?? {}),
+        ...Option.getOrElse(row.resource_attributes, () => ({})),
+        ...Option.getOrElse(row.log_attributes, () => ({})),
       },
     };
   });
@@ -221,6 +180,6 @@ export function* query({
   return {
     status: "listed",
     entries,
-    cursor: parsed.next_cursor ?? null,
+    ...encodeCursor({ cursor: parsed.next_cursor }),
   };
 }

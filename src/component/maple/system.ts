@@ -1,10 +1,10 @@
-import { Effect, Layer, Option, pipe } from "effect";
+import { Effect, Layer, pipe } from "effect";
 import type { ConnectorSystem, DeviceCodeGrant, SystemError, SystemFailure } from "jive-abstract-connector";
 import type { observability } from "jive-resource-provider-observability";
 import { LEGACY_RESOURCES, credentialFor, type RequestedResource } from "../../credential";
 import { mapleIdentity } from "../../identity";
 import type { MapleAddresses, MapleRegion } from "../../regions";
-import { MapleFailure, REFUSALS, toSystemError, toSystemFailure } from "./failure";
+import { REFUSALS, toSystemError, toSystemFailure, type MapleFailure } from "./failure";
 import { mapleHttpLayer } from "./http/impl";
 import type { MapleHttp, MapleToken } from "./http/interface";
 import * as logs from "./logs";
@@ -21,7 +21,7 @@ const refused = (reason: string) => Effect.succeed({ status: "refused" as const,
 
 /** The Maple system plus `startDevice`, which `deviceSignIn.ts` calls before `connection.connect`. */
 export type MapleSystem = ConnectorSystem<readonly [typeof observability], MapleToken> & {
-  readonly startDevice: (region?: MapleRegion) => Effect.Effect<DeviceCodeGrant, SystemFailure>;
+  readonly startDevice: (region: MapleRegion) => Effect.Effect<DeviceCodeGrant, SystemFailure>;
 };
 
 /**
@@ -56,19 +56,7 @@ export function mapleSystem(input: {
     credentialFor,
     legacyResources: LEGACY_RESOURCES,
     setupSteps: [],
-    startDevice: (region?: MapleRegion) =>
-      Effect.suspend(() => {
-        const resolved = region ?? input.defaultRegion();
-        return runInRegion(resolved, function* () {
-          const started = yield* signIn.startDevice();
-          const { verificationUrl, verificationUrlComplete, ...grant } = started;
-          return {
-            ...grant,
-            maybeVerificationUrl: Option.some(verificationUrl),
-            maybeVerificationUrlComplete: Option.fromNullOr(verificationUrlComplete),
-          };
-        });
-      }),
+    startDevice: (region) => runInRegion(region, signIn.startDevice),
     exchange: ({ blob, requested }: { readonly blob: string; readonly requested: ReadonlyArray<RequestedResource> }) =>
       Effect.suspend(() => {
         const defaultRegion = input.defaultRegion();

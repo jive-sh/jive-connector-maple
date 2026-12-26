@@ -1,6 +1,6 @@
-import { Effect, Result, Schema } from "effect";
+import { Effect, Option, Result, Schema, pipe } from "effect";
 import type { MetricAggregation, MetricSeries } from "jive-resource-provider-observability";
-import { MapleFailure } from "./failure";
+import { mapleFailed, type MapleFailure } from "./failure";
 
 const LABEL_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/;
 const PROM_IDENTIFIER_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
@@ -45,8 +45,8 @@ export function buildPromqlQuery(input: {
   readonly name: string;
   readonly metricType: "sum" | "gauge" | "histogram" | "exponential_histogram";
   readonly aggregation: MetricAggregation;
-  readonly filter?: Readonly<Record<string, string>>;
-  readonly groupBy?: ReadonlyArray<string>;
+  readonly filter: Readonly<Record<string, string>>;
+  readonly groupBy: ReadonlyArray<string>;
   readonly stepSeconds: number;
 }): Result.Result<string, string> {
   const promName = toPromqlMetricName(input.name);
@@ -55,21 +55,17 @@ export function buildPromqlQuery(input: {
   // or `<service.name>` otherwise. Both match strictly for this namespace (alphanumeric + _ / -).
   const matchers: Array<string> = [`job=~"${escapedNamespace}(/${escapedNamespace})?"`];
 
-  if (input.filter !== undefined) {
-    for (const [key, value] of Object.entries(input.filter)) {
-      const label = toPromqlLabelName(key);
-      if (Result.isFailure(label)) return label;
-      matchers.push(`${label.success}="${escapePromqlString(value)}"`);
-    }
+  for (const [key, value] of Object.entries(input.filter)) {
+    const label = toPromqlLabelName(key);
+    if (Result.isFailure(label)) return label;
+    matchers.push(`${label.success}="${escapePromqlString(value)}"`);
   }
 
   const groupLabels: Array<string> = [];
-  if (input.groupBy !== undefined) {
-    for (const key of input.groupBy) {
-      const label = toPromqlLabelName(key);
-      if (Result.isFailure(label)) return label;
-      if (!groupLabels.includes(label.success)) groupLabels.push(label.success);
-    }
+  for (const key of input.groupBy) {
+    const label = toPromqlLabelName(key);
+    if (Result.isFailure(label)) return label;
+    if (!groupLabels.includes(label.success)) groupLabels.push(label.success);
   }
 
   const matcherList = matchers.join(", ");
@@ -104,8 +100,8 @@ const PrometheusMatrixSuccess = Schema.Struct({
 
 const PrometheusError = Schema.Struct({
   status: Schema.Literal("error"),
-  errorType: Schema.optionalKey(Schema.String),
-  error: Schema.optionalKey(Schema.String),
+  errorType: Schema.OptionFromOptionalKey(Schema.String),
+  error: Schema.OptionFromOptionalKey(Schema.String),
 });
 
 const PrometheusResponse = Schema.fromJsonString(Schema.Union([PrometheusMatrixSuccess, PrometheusError]));
@@ -114,11 +110,12 @@ const PrometheusResponse = Schema.fromJsonString(Schema.Union([PrometheusMatrixS
 export function parsePrometheusMatrix(text: string): Effect.Effect<Array<MetricSeries>, MapleFailure> {
   const parsed = Schema.decodeUnknownResult(PrometheusResponse)(text);
   if (Result.isFailure(parsed)) {
-    return Effect.fail(new MapleFailure({ message: "querying Maple metrics via PromQL: unexpected response shape" }));
+    return Effect.fail(mapleFailed("querying Maple metrics via PromQL: unexpected response shape"));
   }
   if (parsed.success.status === "error") {
-    const detail = parsed.success.error ?? parsed.success.errorType ?? "unknown error";
-    return Effect.fail(new MapleFailure({ message: `Maple PromQL query failed: ${detail}` }));
+    const { error, errorType } = parsed.success;
+    const detail = pipe(error, Option.orElse(() => errorType), Option.getOrElse(() => "unknown error"));
+    return Effect.fail(mapleFailed(`Maple PromQL query failed: ${detail}`));
   }
   return Effect.succeed(
     parsed.success.data.result.map((entry) => ({

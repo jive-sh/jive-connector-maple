@@ -1,3 +1,4 @@
+import { Option } from "effect";
 import { defineConnector } from "jive-abstract-connector";
 import { observability } from "jive-resource-provider-observability";
 import { addressesForRegion, resolveMapleRegion, type MapleRegion } from "../regions";
@@ -6,15 +7,17 @@ import { mapleSystem } from "./maple/system";
 
 const PROVIDERS: readonly [typeof observability] = [observability];
 
-export const configuredMapleRegion = (): MapleRegion => resolveMapleRegion(process.env["MAPLE_REGION"]);
+const setting = (name: "MAPLE_REGION" | "MAPLE_API_URL" | "MAPLE_APP_URL" | "MAPLE_INGEST_URL"): Option.Option<string> => Option.fromUndefinedOr(process.env[name]);
+
+export const configuredMapleRegion = (): MapleRegion => resolveMapleRegion(setting("MAPLE_REGION"));
 
 const maple = mapleSystem({
   defaultRegion: configuredMapleRegion,
   addressesFor: (region) =>
     addressesForRegion(region, {
-      api: process.env["MAPLE_API_URL"],
-      app: process.env["MAPLE_APP_URL"],
-      ingest: process.env["MAPLE_INGEST_URL"],
+      maybeApi: setting("MAPLE_API_URL"),
+      maybeApp: setting("MAPLE_APP_URL"),
+      maybeIngest: setting("MAPLE_INGEST_URL"),
     }),
 });
 

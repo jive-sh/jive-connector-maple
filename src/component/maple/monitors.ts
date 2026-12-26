@@ -1,7 +1,6 @@
-import { Clock, Effect, Option, Result, Schema } from "effect";
+import { Array as Arr, Clock, Effect, Option, Predicate, Record as Rec, Result, Schema, pipe } from "effect";
 import type {
   LogSeverity,
-  MetricAggregation,
   MonitorChanges,
   MonitorOperator,
   MonitorQuery,
@@ -10,8 +9,9 @@ import type {
   MonitorSpec,
   MonitorState,
 } from "jive-resource-provider-observability";
-import { decoded, succeeded, unexpected } from "./answers";
-import { MapleFailure } from "./failure";
+import { PAGE_FIELDS, decoded, nextCursorOf, succeeded, unexpected } from "./answers";
+import { partOf, type AnswerOf, type CallOf } from "./call";
+import { mapleFailed, type MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
 
 const MAX_TAG_LENGTH = 32;
@@ -66,9 +66,8 @@ export function quoteWhereClauseValue(value: string): Result.Result<string, stri
   return Result.fail("Filter or search values in Maple query_builder_draft cannot contain both single and double quotes.");
 }
 
-function buildAttributeClauses(filter: Readonly<Record<string, string>> | undefined): Result.Result<Array<string>, string> {
-  if (filter === undefined) return Result.succeed([]);
-  const entries = Object.entries(filter);
+function buildAttributeClauses(maybeFilter: Option.Option<Readonly<Record<string, string>>>): Result.Result<Array<string>, string> {
+  const entries = Object.entries(Option.getOrElse(maybeFilter, () => ({})));
   if (entries.length > MAX_ATTR_FILTERS) {
     return Result.fail(`Maple query_builder_draft supports at most ${MAX_ATTR_FILTERS} attribute filters.`);
   }
@@ -84,6 +83,22 @@ function buildAttributeClauses(filter: Readonly<Record<string, string>> | undefi
   return Result.succeed(clauses);
 }
 
+const encodeRuleQuery = Schema.encodeSync(Schema.Struct({
+  signal_type: Schema.String,
+  environments: Schema.Array(Schema.String),
+  query_builder_draft: Schema.OptionFromNullOr(Schema.Record(Schema.String, Schema.String)),
+  raw_query_sql: Schema.OptionFromNullOr(Schema.String),
+  raw_query_reducer: Schema.OptionFromNullOr(Schema.String),
+}));
+
+const builderQuery = (draft: Readonly<Record<string, string>>) => encodeRuleQuery({
+  signal_type: "builder_query",
+  environments: [],
+  query_builder_draft: Option.some({ id: "q", name: "A", ...draft }),
+  raw_query_sql: Option.none(),
+  raw_query_reducer: Option.none(),
+});
+
 /**
  * Builds the Maple `signal_type`, `environments`, `query_builder_draft`, and `raw_query_*` wire
  * fields conforming to `@maple/query-model`'s `QueryBuilderQueryDraftSchema` and `/v2/alerts/rules`.
@@ -96,27 +111,19 @@ export function buildMapleRuleQueryFields(
   if (Result.isFailure(quotedNs)) return Result.fail(quotedNs.failure);
 
   if (query.kind === "metric") {
-    const attrClauses = buildAttributeClauses(query.filter);
+    const attrClauses = buildAttributeClauses(Option.fromUndefinedOr(query.filter));
     if (Result.isFailure(attrClauses)) return Result.fail(attrClauses.failure);
     const whereClause = [`service.name = ${quotedNs.success}`, ...attrClauses.success].join(" AND ");
-    return Result.succeed({
-      signal_type: "builder_query",
-      environments: [],
-      query_builder_draft: {
-        id: "q",
-        name: "A",
-        dataSource: "metrics",
-        metricName: query.metric,
-        aggregation: query.aggregation,
-        whereClause,
-      },
-      raw_query_sql: null,
-      raw_query_reducer: null,
-    });
+    return Result.succeed(builderQuery({
+      dataSource: "metrics",
+      metricName: query.metric,
+      aggregation: query.aggregation,
+      whereClause,
+    }));
   }
 
   if (query.kind === "log") {
-    const attrClauses = buildAttributeClauses(query.filter);
+    const attrClauses = buildAttributeClauses(Option.fromUndefinedOr(query.filter));
     if (Result.isFailure(attrClauses)) return Result.fail(attrClauses.failure);
     const clauses: Array<string> = [`resource.service.namespace = ${quotedNs.success}`];
     if (query.search.trim() !== "") {
@@ -124,41 +131,34 @@ export function buildMapleRuleQueryFields(
       if (Result.isFailure(quotedSearch)) return Result.fail(quotedSearch.failure);
       clauses.push(`body contains ${quotedSearch.success}`);
     }
-    if (query.severity !== undefined) {
-      clauses.push(`severity = "${query.severity.toUpperCase()}"`);
+    const maybeSeverity = Option.fromUndefinedOr(query.severity);
+    if (Option.isSome(maybeSeverity)) {
+      clauses.push(`severity = "${maybeSeverity.value.toUpperCase()}"`);
     }
     clauses.push(...attrClauses.success);
-    return Result.succeed({
-      signal_type: "builder_query",
-      environments: [],
-      query_builder_draft: {
-        id: "q",
-        name: "A",
-        dataSource: "logs",
-        aggregation: "count",
-        whereClause: clauses.join(" AND "),
-      },
-      raw_query_sql: null,
-      raw_query_reducer: null,
-    });
+    return Result.succeed(builderQuery({
+      dataSource: "logs",
+      aggregation: "count",
+      whereClause: clauses.join(" AND "),
+    }));
   }
 
   if (query.expression.trim() === "") {
     return Result.fail("Raw monitor query expression must be non-empty.");
   }
-  return Result.succeed({
+  return Result.succeed(encodeRuleQuery({
     signal_type: "raw_query",
     environments: [],
-    query_builder_draft: null,
-    raw_query_sql: query.expression,
-    raw_query_reducer: "identity",
-  });
+    query_builder_draft: Option.none(),
+    raw_query_sql: Option.some(query.expression),
+    raw_query_reducer: Option.some("identity"),
+  }));
 }
 
 const V2AlertRuleSchema = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
-  notes: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  notes: Schema.OptionFromOptionalNullOr(Schema.String),
   enabled: Schema.Boolean,
   severity: Schema.String,
   tags: Schema.Array(Schema.String),
@@ -166,28 +166,28 @@ const V2AlertRuleSchema = Schema.Struct({
   comparator: Schema.String,
   threshold: Schema.Number,
   window_minutes: Schema.Number,
-  query_builder_draft: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown))),
-  raw_query_sql: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  last_evaluated_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  query_builder_draft: Schema.OptionFromOptionalNullOr(Schema.Record(Schema.String, Schema.Unknown)),
+  raw_query_sql: Schema.OptionFromOptionalNullOr(Schema.String),
+  last_evaluated_at: Schema.OptionFromOptionalNullOr(Schema.String),
 });
 type V2AlertRule = typeof V2AlertRuleSchema.Type;
 
 const V2AlertRuleJson = Schema.fromJsonString(V2AlertRuleSchema);
 const V2AlertRuleListJson = Schema.fromJsonString(Schema.Struct({
   data: Schema.Array(V2AlertRuleSchema),
-  has_more: Schema.optionalKey(Schema.Boolean),
-  next_cursor: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  ...PAGE_FIELDS,
 }));
 
+const V2AlertIncidentSchema = Schema.Struct({
+  id: Schema.String,
+  rule_id: Schema.String,
+  status: Schema.String,
+  severity: Schema.String,
+  first_triggered_at: Schema.OptionFromOptionalNullOr(Schema.String),
+  last_triggered_at: Schema.OptionFromOptionalNullOr(Schema.String),
+});
 const V2AlertIncidentListJson = Schema.fromJsonString(Schema.Struct({
-  data: Schema.Array(Schema.Struct({
-    id: Schema.String,
-    rule_id: Schema.String,
-    status: Schema.String,
-    severity: Schema.String,
-    first_triggered_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    last_triggered_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  })),
+  data: Schema.Array(V2AlertIncidentSchema),
 }));
 
 const V2AlertSilenceSchema = Schema.Struct({
@@ -195,8 +195,8 @@ const V2AlertSilenceSchema = Schema.Struct({
   status: Schema.String,
   ends_at: Schema.String,
   matchers: Schema.Struct({
-    rule_ids: Schema.optionalKey(Schema.Array(Schema.String)),
-    tags: Schema.optionalKey(Schema.Array(Schema.String)),
+    rule_ids: Schema.OptionFromOptionalKey(Schema.Array(Schema.String)),
+    tags: Schema.OptionFromOptionalKey(Schema.Array(Schema.String)),
   }),
 });
 const V2AlertSilenceJson = Schema.fromJsonString(V2AlertSilenceSchema);
@@ -204,78 +204,75 @@ const V2AlertSilenceListJson = Schema.fromJsonString(Schema.Struct({
   data: Schema.Array(V2AlertSilenceSchema),
 }));
 
+const V2AlertCheckSchema = Schema.Struct({
+  status: Schema.String,
+  level: Schema.OptionFromOptionalNullOr(Schema.String),
+  skip_reason: Schema.OptionFromOptionalNullOr(Schema.String),
+});
 const V2AlertCheckListJson = Schema.fromJsonString(Schema.Struct({
-  data: Schema.Array(Schema.Struct({
-    status: Schema.String,
-    level: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    skip_reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  })),
+  data: Schema.Array(V2AlertCheckSchema),
 }));
 
-const VALID_AGGREGATIONS: ReadonlySet<string> = new Set(["avg", "sum", "min", "max", "count", "p95", "p99"]);
-const VALID_LOG_SEVERITIES: ReadonlySet<string> = new Set(["debug", "info", "warn", "error", "fatal"]);
+const AGGREGATIONS = ["avg", "sum", "min", "max", "count", "p95", "p99"] as const;
+const LOG_SEVERITIES = ["debug", "info", "warn", "error", "fatal"] as const;
+
+const SEARCH_CLAUSE = /^body\s+contains\s+(?:"([^"]*)"|'([^']*)'|(\S+))$/i;
+const SEVERITY_CLAUSE = /^severity\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))$/i;
+const ATTRIBUTE_CLAUSE = /^attr\.([A-Za-z0-9_.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))$/;
+
+/** The texts `pattern` captured in `clause`, without those of its alternatives that weren't there; [] when it doesn't match. */
+const capturedBy = (pattern: RegExp, clause: string): ReadonlyArray<string> =>
+  Option.match(Option.fromNullOr(pattern.exec(clause)), {
+    onNone: () => [],
+    onSome: ([_whole, ...groups]) => Arr.getSomes(groups.map((group) => Option.fromUndefinedOr(group))),
+  });
 
 function parseWhereClauseAttrs(whereClause: string): {
   readonly search: string;
-  readonly severity: LogSeverity | undefined;
+  readonly maybeSeverity: Option.Option<LogSeverity>;
   readonly filter: Record<string, string>;
 } {
   let search = "";
-  let severity: LogSeverity | undefined;
+  let maybeSeverity = Option.none<LogSeverity>();
   const filter: Record<string, string> = {};
-  const parts = whereClause.split(/\s+AND\s+/i);
-  for (const rawPart of parts) {
-    const part = rawPart.trim();
-    const containsMatch = /^body\s+contains\s+(?:"([^"]*)"|'([^']*)'|(\S+))$/i.exec(part);
-    if (containsMatch !== null) {
-      search = containsMatch[1] ?? containsMatch[2] ?? containsMatch[3] ?? "";
-      continue;
+  for (const clause of whereClause.split(/\s+AND\s+/i).map((part) => part.trim())) {
+    for (const value of capturedBy(SEARCH_CLAUSE, clause)) search = value;
+    for (const value of capturedBy(SEVERITY_CLAUSE, clause)) {
+      maybeSeverity = Option.orElse(Arr.findFirst(LOG_SEVERITIES, (severity) => severity === value.toLowerCase()), () => maybeSeverity);
     }
-    const sevMatch = /^severity\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))$/i.exec(part);
-    if (sevMatch !== null) {
-      const candidate = (sevMatch[1] ?? sevMatch[2] ?? sevMatch[3] ?? "").toLowerCase();
-      if (VALID_LOG_SEVERITIES.has(candidate)) severity = candidate as LogSeverity;
-      continue;
-    }
-    const attrMatch = /^attr\.([A-Za-z0-9_.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))$/.exec(part);
-    if (attrMatch !== null && attrMatch[1] !== undefined) {
-      filter[attrMatch[1]] = attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? "";
-    }
+    const attribute = capturedBy(ATTRIBUTE_CLAUSE, clause);
+    const maybeAttribute = Option.all({ key: Arr.get(attribute, 0), value: Arr.get(attribute, 1) });
+    if (Option.isSome(maybeAttribute)) filter[maybeAttribute.value.key] = maybeAttribute.value.value;
   }
-  return { search, severity, filter };
+  return { search, maybeSeverity, filter };
 }
 
 function queryOfRule(rule: V2AlertRule): MonitorQuery {
-  if (rule.signal_type === "raw_query" && typeof rule.raw_query_sql === "string") {
-    return { kind: "raw", expression: rule.raw_query_sql };
-  }
-  const draft = rule.query_builder_draft;
-  if (rule.signal_type === "builder_query" && draft !== undefined && draft !== null) {
-    const dataSource = draft["dataSource"];
-    const whereClause = typeof draft["whereClause"] === "string" ? draft["whereClause"] : "";
-    const parsedWhere = parseWhereClauseAttrs(whereClause);
-    const hasFilter = Object.keys(parsedWhere.filter).length > 0;
-    if (dataSource === "metrics") {
-      const metric = typeof draft["metricName"] === "string" ? draft["metricName"] : "";
-      const rawAgg = typeof draft["aggregation"] === "string" ? draft["aggregation"] : "avg";
-      const aggregation: MetricAggregation = VALID_AGGREGATIONS.has(rawAgg) ? (rawAgg as MetricAggregation) : "avg";
+  const { signal_type: signal, query_builder_draft: maybeDraft, raw_query_sql: maybeSql } = rule;
+  if (signal === "builder_query" && Option.isSome(maybeDraft)) {
+    const textIn = (name: string): Option.Option<string> => Option.filter(Rec.get(maybeDraft.value, name), Predicate.isString);
+    const { search, maybeSeverity, filter } = parseWhereClauseAttrs(Option.getOrElse(textIn("whereClause"), () => ""));
+    const filterField = Object.keys(filter).length > 0 ? { filter } : {};
+    const maybeDataSource = textIn("dataSource");
+    if (Option.contains(maybeDataSource, "metrics")) {
+      const maybeAggregation = Option.flatMap(textIn("aggregation"), (text) => Arr.findFirst(AGGREGATIONS, (aggregation) => aggregation === text));
       return {
         kind: "metric",
-        metric,
-        aggregation,
-        ...(hasFilter ? { filter: parsedWhere.filter } : {}),
+        metric: Option.getOrElse(textIn("metricName"), () => ""),
+        aggregation: Option.getOrElse(maybeAggregation, () => "avg"),
+        ...filterField,
       };
     }
-    if (dataSource === "logs") {
+    if (Option.contains(maybeDataSource, "logs")) {
       return {
         kind: "log",
-        search: parsedWhere.search,
-        ...(parsedWhere.severity === undefined ? {} : { severity: parsedWhere.severity }),
-        ...(hasFilter ? { filter: parsedWhere.filter } : {}),
+        search,
+        ...Option.match(maybeSeverity, { onNone: () => ({}), onSome: (severity) => ({ severity }) }),
+        ...filterField,
       };
     }
   }
-  return { kind: "raw", expression: rule.raw_query_sql ?? rule.signal_type };
+  return { kind: "raw", expression: Option.getOrElse(maybeSql, () => signal) };
 }
 
 function operatorOf(comparator: string): MonitorOperator {
@@ -289,29 +286,28 @@ function severityOf(severity: string): MonitorSeverity {
   return severity === "critical" ? "critical" : "warning";
 }
 
-function toMonitorResource(input: {
+const encodeMutedUntil = Schema.encodeSync(Schema.Struct({ mutedUntil: Schema.OptionFromNullOr(Schema.Number) }));
+
+/** The rule as Maple's rule endpoints say it. Only `status` asks for its incidents, silences and checks. */
+function toMonitorResource({ namespace, rule, appUrl }: {
   readonly namespace: string;
   readonly rule: V2AlertRule;
   readonly appUrl: string;
-  readonly state?: MonitorState;
-  readonly mutedUntil?: number | null;
 }): MonitorResource {
-  const { namespace, rule, appUrl } = input;
-  const state: MonitorState = input.state ?? (rule.last_evaluated_at === null || rule.last_evaluated_at === undefined ? "noData" : "ok");
   return {
     id: `${namespace}/${rule.id}`,
     immutableId: rule.id,
     namespace,
     name: rule.name,
     query: queryOfRule(rule),
-    message: rule.notes ?? "",
+    message: Option.getOrElse(rule.notes, () => ""),
     threshold: rule.threshold,
     operator: operatorOf(rule.comparator),
     windowSeconds: rule.window_minutes * 60,
     severity: severityOf(rule.severity),
     enabled: rule.enabled,
-    state,
-    mutedUntil: input.mutedUntil ?? null,
+    state: Option.isNone(rule.last_evaluated_at) ? "noData" : "ok",
+    ...encodeMutedUntil({ mutedUntil: Option.none() }),
     url: `${appUrl}/alerts/rules/${rule.id}`,
   };
 }
@@ -326,16 +322,19 @@ function* fetchRuleInNamespace({
   readonly namespace: string;
   readonly monitor: string;
   readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
-}): Effect.fn.Return<V2AlertRule | null, MapleFailure, MapleHttp> {
-  if (Option.exists(maybeImmutableIds, (pinned) => !pinned.includes(monitor))) return null;
+}): Effect.fn.Return<Option.Option<V2AlertRule>, MapleFailure, MapleHttp> {
+  if (Option.exists(maybeImmutableIds, (pinned) => !pinned.includes(monitor))) return Option.none();
   const http = yield* MapleHttp;
-  const answer = yield* http.api({ apiKey: token.apiKey, method: "GET", path: ["alerts", "rules", monitor] });
-  if (answer.status === 404) return null;
+  const answer = yield* http.read({ apiKey: token.apiKey, path: ["alerts", "rules", monitor], query: {} });
+  if (answer.status === 404) return Option.none();
   if (!succeeded(answer)) return yield* unexpected({ answer, doing: `reading Maple monitor "${monitor}"` });
   const rule = yield* decoded({ schema: V2AlertRuleJson, answer, doing: `reading Maple monitor "${monitor}"` });
-  if (!rule.tags.includes(namespaceTag(namespace))) return null;
-  return rule;
+  if (!rule.tags.includes(namespaceTag(namespace))) return Option.none();
+  return Option.some(rule);
 }
+
+const monitorNotFound = ({ namespace, monitor }: { readonly namespace: string; readonly monitor: string }): MapleFailure =>
+  mapleFailed(`Maple monitor "${namespace}/${monitor}" was not found.`);
 
 /** Creates a Maple alert rule scoped to `spec.namespace`. */
 export function* create({
@@ -365,8 +364,8 @@ export function* create({
   const body = {
     name: spec.name,
     notes: spec.message,
-    enabled: spec.enabled ?? true,
-    severity: spec.severity ?? "warning",
+    enabled: Option.getOrElse(Option.fromUndefinedOr(spec.enabled), () => true),
+    severity: Option.getOrElse(Option.fromUndefinedOr(spec.severity), () => "warning"),
     comparator: spec.operator,
     threshold: spec.threshold,
     window_minutes: windowMinutes.success,
@@ -374,7 +373,7 @@ export function* create({
     destination_ids: [],
     ...queryFields.success,
   };
-  const answer = yield* http.api({ apiKey: token.apiKey, method: "POST", path: ["alerts", "rules"], body });
+  const answer = yield* http.send({ apiKey: token.apiKey, method: "POST", path: ["alerts", "rules"], maybeBody: Option.some(body) });
   if (!succeeded(answer)) return yield* unexpected({ answer, doing: `creating Maple monitor "${spec.name}"` });
   const rule = yield* decoded({ schema: V2AlertRuleJson, answer, doing: `creating Maple monitor "${spec.name}"` });
   return {
@@ -398,14 +397,14 @@ export function* get({
   MapleFailure,
   MapleHttp
 > {
-  const namespace = parts["namespace"] ?? "";
-  const monitor = parts["monitor"] ?? "";
+  const namespace = yield* partOf(parts, "namespace");
+  const monitor = yield* partOf(parts, "monitor");
   const http = yield* MapleHttp;
-  const rule = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
-  if (rule === null) return { status: "missing" };
+  const maybeRule = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
+  if (Option.isNone(maybeRule)) return { status: "missing" };
   return {
     status: "found",
-    resource: toMonitorResource({ namespace, rule, appUrl: http.addresses.app }),
+    resource: toMonitorResource({ namespace, rule: maybeRule.value, appUrl: http.addresses.app }),
   };
 }
 
@@ -420,13 +419,13 @@ export function* list({
   const http = yield* MapleHttp;
   const tag = namespaceTag(namespace);
   const results: Array<MonitorResource> = [];
-  let cursor: string | null = null;
+  let maybeCursor = Option.none<string>();
   for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-    const query: Record<string, string> = {
+    const query = {
       limit: String(LIST_LIMIT),
-      ...(cursor !== null ? { cursor } : {}),
+      ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
     };
-    const answer = yield* http.api({ apiKey: token.apiKey, method: "GET", path: ["alerts", "rules"], query });
+    const answer = yield* http.read({ apiKey: token.apiKey, path: ["alerts", "rules"], query });
     if (!succeeded(answer)) return yield* unexpected({ answer, doing: "listing Maple monitors" });
     const body = yield* decoded({ schema: V2AlertRuleListJson, answer, doing: "listing Maple monitors" });
     for (const rule of body.data) {
@@ -434,13 +433,15 @@ export function* list({
         results.push(toMonitorResource({ namespace, rule, appUrl: http.addresses.app }));
       }
     }
-    if (!body.has_more || body.next_cursor === undefined || body.next_cursor === null || body.next_cursor === "") {
-      break;
-    }
-    cursor = body.next_cursor;
+    maybeCursor = nextCursorOf(body);
+    if (Option.isNone(maybeCursor)) break;
   }
   return results;
 }
+
+/** A field of a rule's change, or nothing for one that stays. */
+const changed = (name: string, maybeValue: Option.Option<unknown>) =>
+  Option.match(maybeValue, { onNone: () => ({}), onSome: (value) => ({ [name]: value }) });
 
 /** Updates an existing Maple alert rule in `namespace`. */
 export function* update({
@@ -461,36 +462,32 @@ export function* update({
   MapleFailure,
   MapleHttp
 > {
-  const namespace = parts["namespace"] ?? "";
-  const monitor = parts["monitor"] ?? "";
-  const existing = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
-  if (existing === null) return { status: "missing" };
+  const namespace = yield* partOf(parts, "namespace");
+  const monitor = yield* partOf(parts, "monitor");
+  const maybeExisting = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
+  if (Option.isNone(maybeExisting)) return { status: "missing" };
 
-  const patch: Record<string, unknown> = {};
-  if (changes.name !== undefined) patch["name"] = changes.name;
-  if (changes.message !== undefined) patch["notes"] = changes.message;
-  if (changes.enabled !== undefined) patch["enabled"] = changes.enabled;
-  if (changes.severity !== undefined) patch["severity"] = changes.severity;
-  if (changes.operator !== undefined) patch["comparator"] = changes.operator;
-  if (changes.threshold !== undefined) patch["threshold"] = changes.threshold;
-
-  if (changes.windowSeconds !== undefined) {
-    const minutes = validateWindowSeconds(changes.windowSeconds);
-    if (Result.isFailure(minutes)) return { status: "refused", reason: minutes.failure };
-    patch["window_minutes"] = minutes.success;
-  }
-  if (changes.query !== undefined) {
-    const queryFields = buildMapleRuleQueryFields(namespace, changes.query);
-    if (Result.isFailure(queryFields)) return { status: "refused", reason: queryFields.failure };
-    Object.assign(patch, queryFields.success);
-  }
+  const windowMinutes = Result.transposeMapOption(Option.fromUndefinedOr(changes.windowSeconds), validateWindowSeconds);
+  if (Result.isFailure(windowMinutes)) return { status: "refused", reason: windowMinutes.failure };
+  const queryFields = Result.transposeMapOption(Option.fromUndefinedOr(changes.query), (query) => buildMapleRuleQueryFields(namespace, query));
+  if (Result.isFailure(queryFields)) return { status: "refused", reason: queryFields.failure };
+  const patch = {
+    ...changed("name", Option.fromUndefinedOr(changes.name)),
+    ...changed("notes", Option.fromUndefinedOr(changes.message)),
+    ...changed("enabled", Option.fromUndefinedOr(changes.enabled)),
+    ...changed("severity", Option.fromUndefinedOr(changes.severity)),
+    ...changed("comparator", Option.fromUndefinedOr(changes.operator)),
+    ...changed("threshold", Option.fromUndefinedOr(changes.threshold)),
+    ...changed("window_minutes", windowMinutes.success),
+    ...Option.getOrElse(queryFields.success, () => ({})),
+  };
 
   const http = yield* MapleHttp;
-  const answer = yield* http.api({
+  const answer = yield* http.send({
     apiKey: token.apiKey,
     method: "PATCH",
     path: ["alerts", "rules", monitor],
-    body: patch,
+    maybeBody: Option.some(patch),
   });
   if (answer.status === 404) return { status: "missing" };
   if (!succeeded(answer)) return yield* unexpected({ answer, doing: `updating Maple monitor "${monitor}"` });
@@ -512,49 +509,52 @@ export function* remove({
   readonly parts: Readonly<Record<string, string>>;
   readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<{ readonly status: "removed" } | { readonly status: "missing" }, MapleFailure, MapleHttp> {
-  const namespace = parts["namespace"] ?? "";
-  const monitor = parts["monitor"] ?? "";
-  const existing = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
-  if (existing === null) return { status: "missing" };
+  const namespace = yield* partOf(parts, "namespace");
+  const monitor = yield* partOf(parts, "monitor");
+  const maybeExisting = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
+  if (Option.isNone(maybeExisting)) return { status: "missing" };
 
   const http = yield* MapleHttp;
-  const answer = yield* http.api({ apiKey: token.apiKey, method: "DELETE", path: ["alerts", "rules", monitor] });
+  const answer = yield* http.send({ apiKey: token.apiKey, method: "DELETE", path: ["alerts", "rules", monitor], maybeBody: Option.none() });
   if (answer.status === 404) return { status: "missing" };
   if (!succeeded(answer)) return yield* unexpected({ answer, doing: `deleting Maple monitor "${monitor}"` });
   return { status: "removed" };
 }
+
+/** A rule's state: what its open incident says, or its latest check, or whether Maple ever evaluated it. */
+function stateOf({ rule, maybeIncident, maybeCheck }: {
+  readonly rule: V2AlertRule;
+  readonly maybeIncident: Option.Option<typeof V2AlertIncidentSchema.Type>;
+  readonly maybeCheck: Option.Option<typeof V2AlertCheckSchema.Type>;
+}): MonitorState {
+  const maybeOpen = Option.filter(maybeIncident, (incident) => incident.status === "open");
+  if (Option.isSome(maybeOpen)) return maybeOpen.value.severity === "critical" ? "alert" : "warn";
+  if (Option.isNone(maybeCheck)) return Option.isNone(rule.last_evaluated_at) ? "noData" : "ok";
+  const { status: outcome, level } = maybeCheck.value;
+  if (outcome === "breached") return Option.getOrElse(level, () => rule.severity) === "critical" ? "alert" : "warn";
+  return outcome === "healthy" ? "ok" : "noData";
+}
+
+const encodeLastTriggeredAt = Schema.encodeSync(Schema.Struct({ lastTriggeredAt: Schema.OptionFromNullOr(Schema.Number) }));
 
 /** Composes live monitor status from Maple's rule, latest incident, active silences, and latest check. */
 export function* status({
   token,
   parts,
   maybeImmutableIds,
-}: {
-  readonly token: MapleToken;
-  readonly id: string;
-  readonly parts: Readonly<Record<string, string>>;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
-}): Effect.fn.Return<{
-  readonly status: "found";
-  readonly state: MonitorState;
-  readonly enabled: boolean;
-  readonly lastTriggeredAt: number | null;
-  readonly mutedUntil: number | null;
-}, MapleFailure, MapleHttp> {
-  const namespace = parts["namespace"] ?? "";
-  const monitor = parts["monitor"] ?? "";
-  const rule = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
-  if (rule === null) {
-    return yield* new MapleFailure({ message: `Maple monitor "${namespace}/${monitor}" was not found.` });
-  }
+}: CallOf<"monitor", "status">): Effect.fn.Return<AnswerOf<"monitor", "status">, MapleFailure, MapleHttp> {
+  const namespace = yield* partOf(parts, "namespace");
+  const monitor = yield* partOf(parts, "monitor");
+  const maybeRule = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
+  if (Option.isNone(maybeRule)) return yield* monitorNotFound({ namespace, monitor });
+  const rule = maybeRule.value;
 
   const http = yield* MapleHttp;
   const tag = namespaceTag(namespace);
 
   // Latest incident for this rule
-  const incidentsAnswer = yield* http.api({
+  const incidentsAnswer = yield* http.read({
     apiKey: token.apiKey,
-    method: "GET",
     path: ["alerts", "incidents"],
     query: { rule_id: monitor, limit: "1" },
   });
@@ -566,12 +566,11 @@ export function* status({
     answer: incidentsAnswer,
     doing: `reading incidents for Maple monitor "${monitor}"`,
   });
-  const latestIncident = incidents.data[0] ?? null;
+  const maybeIncident = Arr.head(incidents.data);
 
   // Active silences covering this rule
-  const silencesAnswer = yield* http.api({
+  const silencesAnswer = yield* http.read({
     apiKey: token.apiKey,
-    method: "GET",
     path: ["alerts", "silences"],
     query: { status: "active", limit: String(LIST_LIMIT) },
   });
@@ -583,60 +582,35 @@ export function* status({
     answer: silencesAnswer,
     doing: `reading active silences for Maple monitor "${monitor}"`,
   });
-  let mutedUntil: number | null = null;
-  for (const silence of silences.data) {
-    const matchesRule = silence.matchers.rule_ids?.includes(monitor) === true;
-    const matchesTag = silence.matchers.tags?.includes(tag) === true;
-    if (!matchesRule && !matchesTag) continue;
-    const endsAtMs = Date.parse(silence.ends_at);
-    if (Number.isFinite(endsAtMs) && (mutedUntil === null || endsAtMs > mutedUntil)) {
-      mutedUntil = endsAtMs;
-    }
-  }
+  const ends = silences.data
+    .filter(({ matchers }) => Option.exists(matchers.rule_ids, (ids) => ids.includes(monitor)) || Option.exists(matchers.tags, (tags) => tags.includes(tag)))
+    .map((silence) => Date.parse(silence.ends_at))
+    .filter(Number.isFinite);
+  const maybeMutedUntil = ends.length === 0 ? Option.none<number>() : Option.some(Math.max(...ends));
 
   // Optional latest check for finer state when no incident is currently open
-  let latestCheck: { readonly status: string; readonly level?: string | null } | null = null;
-  const checksAnswer = yield* http.api({
+  const checksAnswer = yield* http.read({
     apiKey: token.apiKey,
-    method: "GET",
     path: ["alerts", "rules", monitor, "checks"],
     query: { limit: "1" },
   });
-  if (succeeded(checksAnswer)) {
-    const parsedChecks = Schema.decodeUnknownResult(V2AlertCheckListJson)(checksAnswer.text);
-    if (Result.isSuccess(parsedChecks) && parsedChecks.success.data[0] !== undefined) {
-      latestCheck = parsedChecks.success.data[0];
-    }
-  }
+  const maybeCheck = succeeded(checksAnswer)
+    ? Option.flatMap(Schema.decodeUnknownOption(V2AlertCheckListJson)(checksAnswer.text), ({ data }) => Arr.head(data))
+    : Option.none();
 
-  let state: MonitorState;
-  if (latestIncident !== null && latestIncident.status === "open") {
-    state = latestIncident.severity === "critical" ? "alert" : "warn";
-  } else if (latestCheck !== null) {
-    if (latestCheck.status === "breached") {
-      const breachSeverity = latestCheck.level ?? rule.severity;
-      state = breachSeverity === "critical" ? "alert" : "warn";
-    } else if (latestCheck.status === "healthy") {
-      state = "ok";
-    } else {
-      state = "noData";
-    }
-  } else if (rule.last_evaluated_at === null || rule.last_evaluated_at === undefined) {
-    state = "noData";
-  } else {
-    state = "ok";
-  }
-
-  const triggeredIso = latestIncident?.last_triggered_at ?? latestIncident?.first_triggered_at ?? null;
-  const parsedTriggered = triggeredIso !== null ? Date.parse(triggeredIso) : Number.NaN;
-  const lastTriggeredAt = Number.isFinite(parsedTriggered) ? parsedTriggered : null;
+  const maybeTriggeredAt = pipe(
+    maybeIncident,
+    Option.flatMap((incident) => Option.orElse(incident.last_triggered_at, () => incident.first_triggered_at)),
+    Option.map(Date.parse),
+    Option.filter(Number.isFinite),
+  );
 
   return {
     status: "found",
-    state,
+    state: stateOf({ rule, maybeIncident, maybeCheck }),
     enabled: rule.enabled,
-    lastTriggeredAt,
-    mutedUntil,
+    ...encodeLastTriggeredAt({ lastTriggeredAt: maybeTriggeredAt }),
+    ...encodeMutedUntil({ mutedUntil: maybeMutedUntil }),
   };
 }
 
@@ -661,33 +635,31 @@ export function* mute({
 }, MapleFailure, MapleHttp> {
   const trimmedReason = reason.trim();
   if (trimmedReason === "") {
-    return yield* new MapleFailure({ message: "Muting a Maple monitor requires a non-empty reason." });
+    return yield* mapleFailed("Muting a Maple monitor requires a non-empty reason.");
   }
   const now = yield* Clock.currentTimeMillis;
   if (!Number.isFinite(until) || until <= now) {
-    return yield* new MapleFailure({ message: "Muting a Maple monitor requires `until` to be a timestamp in the future." });
+    return yield* mapleFailed("Muting a Maple monitor requires `until` to be a timestamp in the future.");
   }
   if (until - now > MAX_SILENCE_MS) {
-    return yield* new MapleFailure({ message: "Maple alert silences cannot last longer than 30 days." });
+    return yield* mapleFailed("Maple alert silences cannot last longer than 30 days.");
   }
 
-  const namespace = parts["namespace"] ?? "";
-  const monitor = parts["monitor"] ?? "";
-  const existing = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
-  if (existing === null) {
-    return yield* new MapleFailure({ message: `Maple monitor "${namespace}/${monitor}" was not found.` });
-  }
+  const namespace = yield* partOf(parts, "namespace");
+  const monitor = yield* partOf(parts, "monitor");
+  const maybeExisting = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
+  if (Option.isNone(maybeExisting)) return yield* monitorNotFound({ namespace, monitor });
 
   const http = yield* MapleHttp;
-  const answer = yield* http.api({
+  const answer = yield* http.send({
     apiKey: token.apiKey,
     method: "POST",
     path: ["alerts", "silences"],
-    body: {
+    maybeBody: Option.some({
       reason: trimmedReason,
       matchers: { rule_ids: [monitor] },
       ends_at: new Date(until).toISOString(),
-    },
+    }),
   });
   if (!succeeded(answer)) {
     return yield* unexpected({ answer, doing: `muting Maple monitor "${monitor}"` });
@@ -706,31 +678,22 @@ export function* mute({
 }
 
 /** Ends a specific silence or every active silence targeting this alert rule. */
-export function* unmute({
-  token,
-  parts,
-  silenceId,
-  maybeImmutableIds,
-}: {
-  readonly token: MapleToken;
-  readonly id: string;
-  readonly parts: Readonly<Record<string, string>>;
-  readonly silenceId?: string;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
-}): Effect.fn.Return<{ readonly status: "unmuted" }, MapleFailure, MapleHttp> {
-  const namespace = parts["namespace"] ?? "";
-  const monitor = parts["monitor"] ?? "";
-  const existing = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
-  if (existing === null) {
-    return yield* new MapleFailure({ message: `Maple monitor "${namespace}/${monitor}" was not found.` });
-  }
+export function* unmute(asked: CallOf<"monitor", "unmute">): Effect.fn.Return<{ readonly status: "unmuted" }, MapleFailure, MapleHttp> {
+  const { token, parts, maybeImmutableIds } = asked;
+  const namespace = yield* partOf(parts, "namespace");
+  const monitor = yield* partOf(parts, "monitor");
+  const maybeExisting = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
+  if (Option.isNone(maybeExisting)) return yield* monitorNotFound({ namespace, monitor });
 
   const http = yield* MapleHttp;
-  if (silenceId !== undefined) {
-    const answer = yield* http.api({
+  const maybeSilenceId = Option.fromUndefinedOr(asked.silenceId);
+  if (Option.isSome(maybeSilenceId)) {
+    const silenceId = maybeSilenceId.value;
+    const answer = yield* http.send({
       apiKey: token.apiKey,
       method: "POST",
       path: ["alerts", "silences", silenceId, "end"],
+      maybeBody: Option.none(),
     });
     if (!succeeded(answer)) {
       return yield* unexpected({ answer, doing: `ending Maple silence "${silenceId}"` });
@@ -738,9 +701,8 @@ export function* unmute({
     return { status: "unmuted" };
   }
 
-  const silencesAnswer = yield* http.api({
+  const silencesAnswer = yield* http.read({
     apiKey: token.apiKey,
-    method: "GET",
     path: ["alerts", "silences"],
     query: { status: "active", limit: String(LIST_LIMIT) },
   });
@@ -753,11 +715,12 @@ export function* unmute({
     doing: `listing active silences for Maple monitor "${monitor}"`,
   });
   for (const silence of silences.data) {
-    if (silence.matchers.rule_ids?.includes(monitor) !== true) continue;
-    const endAnswer = yield* http.api({
+    if (!Option.exists(silence.matchers.rule_ids, (ids) => ids.includes(monitor))) continue;
+    const endAnswer = yield* http.send({
       apiKey: token.apiKey,
       method: "POST",
       path: ["alerts", "silences", silence.id, "end"],
+      maybeBody: Option.none(),
     });
     if (!succeeded(endAnswer)) {
       return yield* unexpected({ answer: endAnswer, doing: `ending Maple silence "${silence.id}"` });

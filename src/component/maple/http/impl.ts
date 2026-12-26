@@ -1,15 +1,17 @@
-import { Effect, Layer, pipe } from "effect";
+import { Effect, Layer, Option, pipe } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import type { MapleAddresses } from "../../../regions";
-import { MapleFailure } from "../failure";
+import { mapleFailed, type MapleFailure } from "../failure";
 import {
   MapleHttp,
   type IMapleHttp,
   type MapleAnswer,
-  type MapleApiRequest,
-  type MapleAuthRequest,
+  type MapleDeviceRequest,
   type MapleFormRequest,
   type MapleIngestRequest,
+  type MapleReadRequest,
+  type MapleSendRequest,
+  type MapleSessionRequest,
 } from "./interface";
 
 const TIMEOUT = "20 seconds";
@@ -24,40 +26,58 @@ export const mayReceiveToken = (address: string): boolean => {
 const joinPath = (base: string, segments: ReadonlyArray<string>): string =>
   `${base}/${segments.map(encodeURIComponent).join("/")}`;
 
+const jsonBody = (body: unknown) => HttpClientRequest.bodyText(JSON.stringify(body), "application/json");
+
+interface NamedRequest {
+  readonly request: HttpClientRequest.HttpClientRequest;
+  /** The call as a failure names it, without anything a caller sent. */
+  readonly named: string;
+}
+
 class MapleHttpImpl implements IMapleHttp {
   constructor(
     private readonly client: HttpClient.HttpClient,
     readonly addresses: MapleAddresses,
   ) {}
 
-  *auth({ method, path, apiKey, body }: MapleAuthRequest): Effect.fn.Return<MapleAnswer, MapleFailure> {
-    const address = joinPath(this.addresses.api, ["api", "auth", ...path]);
-    const base = HttpClientRequest.make(method)(address);
-    const withAuth = apiKey === undefined ? base : pipe(base, HttpClientRequest.bearerToken(apiKey));
-    const request = body === undefined
-      ? withAuth
-      : pipe(withAuth, HttpClientRequest.bodyText(JSON.stringify(body), "application/json"));
-    return yield* this.send({
+  *device({ path, body }: MapleDeviceRequest): Effect.fn.Return<MapleAnswer, MapleFailure> {
+    return yield* this.exchange({
       targetAddress: this.addresses.api,
-      request,
+      request: pipe(HttpClientRequest.post(joinPath(this.addresses.api, ["api", "auth", ...path])), jsonBody(body)),
+      named: `POST /api/auth/${path.join("/")}`,
+    });
+  }
+
+  *session({ method, path, apiKey }: MapleSessionRequest): Effect.fn.Return<MapleAnswer, MapleFailure> {
+    return yield* this.exchange({
+      targetAddress: this.addresses.api,
+      request: pipe(
+        HttpClientRequest.make(method)(joinPath(this.addresses.api, ["api", "auth", ...path])),
+        HttpClientRequest.bearerToken(apiKey),
+      ),
       named: `${method} /api/auth/${path.join("/")}`,
     });
   }
 
-  *api({ apiKey, method, path, query, body }: MapleApiRequest): Effect.fn.Return<MapleAnswer, MapleFailure> {
-    const address = joinPath(this.addresses.api, ["v2", ...path]);
-    const base = pipe(
-      HttpClientRequest.make(method)(address),
-      HttpClientRequest.setUrlParams(query ?? {}),
+  *read({ apiKey, path, query }: MapleReadRequest): Effect.fn.Return<MapleAnswer, MapleFailure> {
+    const request = pipe(
+      HttpClientRequest.get(joinPath(this.addresses.api, ["v2", ...path])),
+      HttpClientRequest.setUrlParams(query),
       HttpClientRequest.bearerToken(apiKey),
     );
-    const request = body === undefined
-      ? base
-      : pipe(base, HttpClientRequest.bodyText(JSON.stringify(body), "application/json"));
+    return yield* this.asPerson({ request, named: `GET /v2/${path.join("/")}` });
+  }
+
+  *send({ apiKey, method, path, maybeBody }: MapleSendRequest): Effect.fn.Return<MapleAnswer, MapleFailure> {
+    const base = pipe(
+      HttpClientRequest.make(method)(joinPath(this.addresses.api, ["v2", ...path])),
+      HttpClientRequest.bearerToken(apiKey),
+    );
+    const request = Option.match(maybeBody, { onNone: () => base, onSome: (body) => jsonBody(body)(base) });
     return yield* this.asPerson({ request, named: `${method} /v2/${path.join("/")}` });
   }
 
-  *apiForm({ apiKey, path, form }: MapleFormRequest): Effect.fn.Return<MapleAnswer, MapleFailure> {
+  *sendForm({ apiKey, path, form }: MapleFormRequest): Effect.fn.Return<MapleAnswer, MapleFailure> {
     const address = joinPath(this.addresses.api, ["v2", ...path]);
     const request = pipe(
       HttpClientRequest.post(address),
@@ -72,9 +92,9 @@ class MapleHttpImpl implements IMapleHttp {
     const request = pipe(
       HttpClientRequest.post(address),
       HttpClientRequest.bearerToken(sourceSecret),
-      HttpClientRequest.bodyText(JSON.stringify(body), "application/json"),
+      jsonBody(body),
     );
-    return yield* this.send({
+    return yield* this.exchange({
       targetAddress: this.addresses.ingest,
       request,
       named: `POST /v1/${path.join("/")}`,
@@ -82,22 +102,18 @@ class MapleHttpImpl implements IMapleHttp {
   }
 
   /** A call with the sign-in's API key, whose answer says when Maple no longer takes it. */
-  private *asPerson(input: { readonly request: HttpClientRequest.HttpClientRequest; readonly named: string }): Effect.fn.Return<MapleAnswer, MapleFailure> {
-    const answer = yield* this.send({ ...input, targetAddress: this.addresses.api });
+  private *asPerson(input: NamedRequest): Effect.fn.Return<MapleAnswer, MapleFailure> {
+    const answer = yield* this.exchange({ ...input, targetAddress: this.addresses.api });
     return { ...answer, refusesSignIn: answer.status === 401 };
   }
 
-  private *send({
+  private *exchange({
     targetAddress,
     request,
     named,
-  }: {
-    readonly targetAddress: string;
-    readonly request: HttpClientRequest.HttpClientRequest;
-    readonly named: string;
-  }): Effect.fn.Return<MapleAnswer, MapleFailure> {
+  }: NamedRequest & { readonly targetAddress: string }): Effect.fn.Return<MapleAnswer, MapleFailure> {
     if (!mayReceiveToken(targetAddress)) {
-      return yield* new MapleFailure({ message: "Maple's address isn't HTTPS, so nothing was sent" });
+      return yield* mapleFailed("Maple's address isn't HTTPS, so nothing was sent");
     }
     const exchange = Effect.gen({ self: this }, function* () {
       const response = yield* this.client.execute(pipe(
@@ -106,7 +122,7 @@ class MapleHttpImpl implements IMapleHttp {
       ));
       return {
         status: response.status,
-        retryAfter: response.headers["retry-after"] ?? null,
+        maybeRetryAfter: Option.fromUndefinedOr(response.headers["retry-after"]),
         text: yield* response.text,
         refusesSignIn: false,
       };
@@ -115,7 +131,7 @@ class MapleHttpImpl implements IMapleHttp {
       exchange,
       Effect.timeout(TIMEOUT),
       // Drop the transport cause: an HTTP error can serialize headers and bearer credentials.
-      Effect.mapError(() => new MapleFailure({ message: `Maple didn't answer ${named}`, code: "mapleUnusable" })),
+      Effect.mapError(() => mapleFailed(`Maple didn't answer ${named}`, Option.some("mapleUnusable"))),
     );
   }
 }

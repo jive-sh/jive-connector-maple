@@ -29,38 +29,39 @@ export const MAPLE_ORIGINS: ReadonlyArray<string> = [
 
 export const DEFAULT_MAPLE_REGION: MapleRegion = "us";
 
-/** Parses a Maple region name (`"us"` or `"eu"`), returning `None` for unknown values. */
-export function parseMapleRegion(raw: string | undefined): Option.Option<MapleRegion> {
-  if (raw === undefined || raw.trim() === "") return Option.some(DEFAULT_MAPLE_REGION);
-  const normalized = raw.trim().toLowerCase();
+/** Parses a Maple region name (`"us"` or `"eu"`), `"us"` when unset or blank, returning `None` for unknown values. */
+export function parseMapleRegion(maybeRaw: Option.Option<string>): Option.Option<MapleRegion> {
+  const maybeNamed = Option.filter(maybeRaw, (raw) => raw.trim() !== "");
+  if (Option.isNone(maybeNamed)) return Option.some(DEFAULT_MAPLE_REGION);
+  const normalized = maybeNamed.value.trim().toLowerCase();
   if (normalized === "us" || normalized === "eu") return Option.some(normalized);
   return Option.none();
 }
 
 /** Resolves a configured Maple region, defaulting to `"us"` when unset or blank. */
-export function resolveMapleRegion(raw: string | undefined): MapleRegion {
+export function resolveMapleRegion(maybeRaw: Option.Option<string>): MapleRegion {
   return Option.getOrThrowWith(
-    parseMapleRegion(raw),
-    () => new Error(`MAPLE_REGION must be "us" or "eu", got "${raw ?? ""}"`),
+    parseMapleRegion(maybeRaw),
+    () => new Error(`MAPLE_REGION must be "us" or "eu", got "${Option.getOrElse(maybeRaw, () => "")}"`),
   );
 }
 
 /** Removes any trailing slash so path joining never produces double slashes. */
 const stripTrailingSlash = (url: string): string => url.replace(/\/+$/, "");
 
-/** Resolves the three Maple hosts for `region`, applying optional per-host overrides (e.g. local test fakes). */
-export function addressesForRegion(
-  region: MapleRegion,
-  overrides?: {
-    readonly api?: string | undefined;
-    readonly app?: string | undefined;
-    readonly ingest?: string | undefined;
-  },
-): MapleAddresses {
+/** Addresses used in place of a region's own (e.g. local test fakes). */
+export interface MapleAddressOverrides {
+  readonly maybeApi: Option.Option<string>;
+  readonly maybeApp: Option.Option<string>;
+  readonly maybeIngest: Option.Option<string>;
+}
+
+/** Resolves the three Maple hosts for `region`, applying the per-host overrides. */
+export function addressesForRegion(region: MapleRegion, { maybeApi, maybeApp, maybeIngest }: MapleAddressOverrides): MapleAddresses {
   const base = MAPLE_REGIONS[region];
   return {
-    api: stripTrailingSlash(overrides?.api ?? base.api),
-    app: stripTrailingSlash(overrides?.app ?? base.app),
-    ingest: stripTrailingSlash(overrides?.ingest ?? base.ingest),
+    api: stripTrailingSlash(Option.getOrElse(maybeApi, () => base.api)),
+    app: stripTrailingSlash(Option.getOrElse(maybeApp, () => base.app)),
+    ingest: stripTrailingSlash(Option.getOrElse(maybeIngest, () => base.ingest)),
   };
 }

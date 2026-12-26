@@ -1,382 +1,162 @@
-export interface RecordedRequest {
+/** Maple as this connector sees it, served on this machine. Every organization, token and name here is invented. */
+import { Array as Arr, Option, Record as Rec, Schema, pipe } from "effect";
+
+/** An object from its JSON, where a field can be null. */
+export const wire = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)));
+
+export type Json = Readonly<Record<string, unknown>>;
+
+export interface Seen {
   readonly method: string;
   readonly path: string;
-  readonly query: Record<string, string>;
-  readonly authorization: string | null;
-  readonly contentType: string | null;
-  readonly body: unknown;
+  readonly query: Readonly<Record<string, string>>;
+  readonly headers: Readonly<Record<string, string>>;
   readonly rawBody: string;
 }
 
-export interface FakeMapleState {
-  requests: Array<RecordedRequest>;
-  verificationOrigin: string;
-  pollSequence: Array<
-    | { readonly kind: "pending"; readonly interval?: number }
-    | { readonly kind: "slowDown" }
-    | { readonly kind: "denied" }
-    | { readonly kind: "expired" }
-    | { readonly kind: "complete"; readonly token: string; readonly orgId?: string; readonly userId?: string }
-  >;
-  session: {
-    orgId: string;
-    userId: string;
-    roles: Array<string>;
-    permissions: Array<string>;
-    namespaces?: Array<string>;
-    authMode: string;
+export type Poll =
+  | { readonly kind: "pending" | "slowDown" | "denied" | "expired" }
+  | { readonly kind: "complete"; readonly token: string };
+
+export const API_KEY = "maple_ak_live_token_999";
+export const APP = "https://app.maple.dev";
+/** The first source's secret: each has its own. */
+export const SOURCE_SECRET = "maple_src_secret_src_1";
+
+const FormBody = "application/x-www-form-urlencoded";
+/** A list's only page. */
+const page = (data: unknown): Response => Response.json({ object: "list", data, has_more: false, ...wire('{"next_cursor":null}') });
+const notFound = (): Response => Response.json({ error: "not_found" }, { status: 404 });
+
+/** What an earlier request sent, read as the object it is. */
+export const bodyOf = ({ headers, rawBody }: Seen): Json =>
+  Option.exists(Rec.get(headers, "content-type"), (type) => type.includes(FormBody)) ? Object.fromEntries(new URLSearchParams(rawBody)) : wire(rawBody);
+
+export class FakeMaple {
+  seen: Array<Seen> = [];
+  /** Answers given in place of the usual one, by method and path: "GET /v2/metrics". */
+  answers = new Map<string, (request: Seen) => Response>();
+  /** What every call made with the sign-in's API key is answered with, however good the key. */
+  maybeEveryCall = Option.none<() => Response>();
+  verificationOrigin = APP;
+  /** What each poll is answered with, the last for every later one. */
+  polls: ReadonlyArray<Poll> = [{ kind: "complete", token: API_KEY }];
+  session: Json = {
+    orgId: "org_maple_1", userId: "user_maple_1", roles: ["admin"], authMode: "cli",
+    permissions: ["telemetry:read", "sources:manage", "alerts:manage"],
   };
-  organization: { id: string; name: string | null; slug: string | null } | null;
-  failOrganizationStatus: number | null;
-  failSourceCreateStatus: number | null;
-  deleteSourceStatus: number;
-  createdSources: Array<{ id: string; secret: string; body: Record<string, unknown> }>;
-  deletedSources: Array<string>;
-  revokedSessions: Array<string>;
-  metricsCatalog: Array<{
-    name: string;
-    type: string;
-    service_name: string;
-    unit: string;
-  }>;
-  timeseriesSeries: Array<{ group: string | null; points: Array<{ timestamp: string; value: number }> }>;
-  promqlMatrix: Array<{ metric: Record<string, string>; values: Array<[number, string]> }>;
-  otlpMetricsPartialSuccess: { rejectedDataPoints?: number; errorMessage?: string } | null;
-  otlpLogsPartialSuccess: { rejectedLogRecords?: number; errorMessage?: string } | null;
-  ingestedMetrics: Array<{ authorization: string | null; payload: Record<string, unknown> }>;
-  ingestedLogs: Array<{ authorization: string | null; payload: Record<string, unknown> }>;
-  rules: Map<string, Record<string, unknown>>;
-  incidents: Array<Record<string, unknown>>;
-  checks: Array<Record<string, unknown>>;
-  silences: Map<string, Record<string, unknown>>;
-  logBreakdown: Array<{ name: string; value: number }>;
-  logSearchPages: Record<string, { data: Array<Record<string, unknown>>; next_cursor: string | null }>;
-  nextIdCounter: number;
-  /** What every call made with the sign-in's token is answered with, however good the token. */
-  everyCall?: () => Response;
-  /** What every ingest call is answered with. */
-  everyIngest?: () => Response;
-}
+  organization: Json = { id: "org_maple_1", name: "Acme Observability", slug: "acme-obs" };
+  sources: ReadonlyArray<string> = [];
+  metrics: ReadonlyArray<{ readonly name: string; readonly type: string; readonly service_name: string; readonly unit: string }> = [];
+  rules = new Map<string, Json>();
+  incidents: ReadonlyArray<Json> = [];
+  checks: ReadonlyArray<Json> = [];
+  silences = new Map<string, Json>();
+  private made = 0;
 
-export function createFakeMaple() {
-  const state: FakeMapleState = {
-    requests: [],
-    verificationOrigin: "https://app.maple.dev",
-    pollSequence: [{ kind: "complete", token: "maple_ak_test_secret_123" }],
-    session: {
-      orgId: "org_maple_1",
-      userId: "user_maple_1",
-      roles: ["admin"],
-      permissions: ["telemetry:read", "sources:manage", "alerts:manage"],
-      authMode: "cli",
-    },
-    organization: { id: "org_maple_1", name: "Acme Observability", slug: "acme-obs" },
-    failOrganizationStatus: null,
-    failSourceCreateStatus: null,
-    deleteSourceStatus: 200,
-    createdSources: [],
-    deletedSources: [],
-    revokedSessions: [],
-    metricsCatalog: [],
-    timeseriesSeries: [],
-    promqlMatrix: [],
-    otlpMetricsPartialSuccess: null,
-    otlpLogsPartialSuccess: null,
-    ingestedMetrics: [],
-    ingestedLogs: [],
-    rules: new Map(),
-    incidents: [],
-    checks: [],
-    silences: new Map(),
-    logBreakdown: [],
-    logSearchPages: {},
-    nextIdCounter: 1,
-  };
-
-  const json = (data: unknown, status = 200, headers?: Record<string, string>) =>
-    new Response(JSON.stringify(data), {
-      status,
-      headers: { "content-type": "application/json", ...headers },
-    });
-
-  const server = Bun.serve({
+  private readonly server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch(request) {
-      const url = new URL(request.url);
-      const rawBody = request.method === "GET" || request.method === "HEAD" ? "" : await request.text();
-      const contentType = request.headers.get("content-type");
-      let body: unknown = undefined;
-      if (rawBody !== "") {
-        if (contentType?.includes("application/json")) {
-          body = JSON.parse(rawBody);
-        } else if (contentType?.includes("application/x-www-form-urlencoded")) {
-          body = Object.fromEntries(new URLSearchParams(rawBody).entries());
-        } else {
-          body = rawBody;
-        }
-      }
-      const query = Object.fromEntries(url.searchParams.entries());
-      const authorization = request.headers.get("authorization");
-      state.requests.push({
-        method: request.method,
-        path: url.pathname,
-        query,
-        authorization,
-        contentType,
-        body,
-        rawBody,
-      });
-
-      if (state.everyCall !== undefined && url.pathname.startsWith("/v2/")) return state.everyCall();
-      if (state.everyIngest !== undefined && url.pathname.startsWith("/v1/")) return state.everyIngest();
-
-      // --- CLI Device Auth & Session ---
-      if (request.method === "POST" && url.pathname === "/api/auth/cli/device") {
-        return json({
-          deviceCode: "dev_code_abc123",
-          userCode: "MAPLE-4242",
-          verificationUri: `${state.verificationOrigin}/cli/device`,
-          verificationUriComplete: `${state.verificationOrigin}/cli/device?code=MAPLE-4242`,
-          expiresIn: 600,
-          interval: 2,
-        });
-      }
-
-      if (request.method === "POST" && url.pathname === "/api/auth/cli/device/token") {
-        const next = state.pollSequence.length > 1
-          ? state.pollSequence.shift()!
-          : state.pollSequence[0] ?? { kind: "pending" as const };
-        if (next.kind === "slowDown") {
-          return json({ error: "rate_limited" }, 429, { "retry-after": "5" });
-        }
-        if (next.kind === "pending") {
-          return json({ status: "pending", interval: next.interval ?? 2 });
-        }
-        if (next.kind === "denied") return json({ status: "denied" });
-        if (next.kind === "expired") return json({ status: "expired" });
-        return json({
-          status: "complete",
-          token: next.token,
-          orgId: next.orgId ?? state.session.orgId,
-          userId: next.userId ?? state.session.userId,
-        });
-      }
-
-      if (request.method === "GET" && url.pathname === "/api/auth/session") {
-        return json(state.session);
-      }
-
-      if (request.method === "DELETE" && url.pathname === "/api/auth/cli/session") {
-        const token = authorization?.replace(/^Bearer\s+/i, "") ?? "";
-        state.revokedSessions.push(token);
-        return json({ revoked: true });
-      }
-
-      // --- Organization ---
-      if (request.method === "GET" && url.pathname === "/v2/organization") {
-        if (state.failOrganizationStatus !== null) {
-          return json({ error: "org_unavailable" }, state.failOrganizationStatus);
-        }
-        if (state.organization === null) return json({ error: "not_found" }, 404);
-        return json({ object: "organization", ...state.organization });
-      }
-
-      // --- Sources ---
-      if (request.method === "POST" && url.pathname === "/v2/sources") {
-        if (state.failSourceCreateStatus !== null) {
-          return json({ error: "source_create_failed" }, state.failSourceCreateStatus);
-        }
-        const payload = body as Record<string, unknown>;
-        if ("kind" in payload) {
-          return json({ error: "additionalProperties: kind is not allowed" }, 400);
-        }
-        const id = `src_${state.nextIdCounter++}`;
-        const secret = `maple_src_secret_${id}`;
-        state.createdSources.push({ id, secret, body: payload });
-        return json({
-          id,
-          object: "source",
-          name: payload["name"],
-          platform: payload["platform"],
-          kind: "token",
-          allowed_signals: payload["allowed_signals"],
-          secret,
-        });
-      }
-
-      if (request.method === "DELETE" && url.pathname.startsWith("/v2/sources/")) {
-        const sourceId = decodeURIComponent(url.pathname.slice("/v2/sources/".length));
-        state.deletedSources.push(sourceId);
-        return json({ id: sourceId, deleted: state.deleteSourceStatus < 300 }, state.deleteSourceStatus);
-      }
-
-      // --- OTLP Ingest ---
-      if (request.method === "POST" && url.pathname === "/v1/metrics") {
-        state.ingestedMetrics.push({ authorization, payload: body as Record<string, unknown> });
-        if (state.otlpMetricsPartialSuccess !== null) {
-          return json({ partialSuccess: state.otlpMetricsPartialSuccess });
-        }
-        return json({});
-      }
-
-      if (request.method === "POST" && url.pathname === "/v1/logs") {
-        state.ingestedLogs.push({ authorization, payload: body as Record<string, unknown> });
-        if (state.otlpLogsPartialSuccess !== null) {
-          return json({ partialSuccess: state.otlpLogsPartialSuccess });
-        }
-        return json({});
-      }
-
-      // --- Metrics Read / Query ---
-      if (request.method === "GET" && url.pathname === "/v2/metrics") {
-        const serviceName = query["service_name"];
-        const search = query["search"];
-        const filtered = state.metricsCatalog.filter((entry) => {
-          if (serviceName !== undefined && entry.service_name !== serviceName) return false;
-          if (search !== undefined && !entry.name.includes(search)) return false;
-          return true;
-        });
-        return json({ object: "list", data: filtered, has_more: false, next_cursor: null });
-      }
-
-      if (request.method === "POST" && url.pathname === "/v2/metrics/timeseries") {
-        return json({
-          object: "metric_timeseries",
-          series: state.timeseriesSeries,
-        });
-      }
-
-      if (request.method === "POST" && url.pathname === "/v2/metrics/prometheus/api/v1/query_range") {
-        return json({
-          status: "success",
-          data: {
-            resultType: "matrix",
-            result: state.promqlMatrix,
-          },
-        });
-      }
-
-      // --- Alerts / Monitors ---
-      if (request.method === "POST" && url.pathname === "/v2/alerts/rules") {
-        const payload = body as Record<string, unknown>;
-        const id = `alrt_${state.nextIdCounter++}`;
-        const rule: Record<string, unknown> = {
-          id,
-          object: "alert_rule",
-          name: payload["name"],
-          notes: payload["notes"] ?? null,
-          enabled: payload["enabled"] ?? true,
-          severity: payload["severity"] ?? "warning",
-          tags: payload["tags"] ?? [],
-          environments: payload["environments"] ?? [],
-          signal_type: payload["signal_type"],
-          comparator: payload["comparator"],
-          threshold: payload["threshold"],
-          window_minutes: payload["window_minutes"],
-          query_builder_draft: payload["query_builder_draft"] ?? null,
-          raw_query_sql: payload["raw_query_sql"] ?? null,
-          raw_query_reducer: payload["raw_query_reducer"] ?? null,
-          last_evaluated_at: null,
-        };
-        state.rules.set(id, rule);
-        return json(rule);
-      }
-
-      if (request.method === "GET" && url.pathname === "/v2/alerts/rules") {
-        return json({ object: "list", data: [...state.rules.values()], has_more: false, next_cursor: null });
-      }
-
-      const checksMatch = /^\/v2\/alerts\/rules\/([^/]+)\/checks$/.exec(url.pathname);
-      if (request.method === "GET" && checksMatch !== null) {
-        return json({ object: "list", data: state.checks, has_more: false, next_cursor: null });
-      }
-
-      const ruleMatch = /^\/v2\/alerts\/rules\/([^/]+)$/.exec(url.pathname);
-      if (ruleMatch !== null) {
-        const id = decodeURIComponent(ruleMatch[1]!);
-        const existing = state.rules.get(id);
-        if (existing === undefined) return json({ error: "not_found" }, 404);
-        if (request.method === "GET") return json(existing);
-        if (request.method === "PATCH") {
-          const updated = { ...existing, ...(body as Record<string, unknown>) };
-          state.rules.set(id, updated);
-          return json(updated);
-        }
-        if (request.method === "DELETE") {
-          state.rules.delete(id);
-          return json({ id, object: "alert_rule", deleted: true });
-        }
-      }
-
-      if (request.method === "GET" && url.pathname === "/v2/alerts/incidents") {
-        const ruleId = query["rule_id"];
-        const matched = ruleId === undefined
-          ? state.incidents
-          : state.incidents.filter((item) => item["rule_id"] === ruleId);
-        return json({ object: "list", data: matched, has_more: false, next_cursor: null });
-      }
-
-      if (request.method === "GET" && url.pathname === "/v2/alerts/silences") {
-        const statusFilter = query["status"];
-        const matched = [...state.silences.values()].filter((s) =>
-          statusFilter === undefined ? true : s["status"] === statusFilter,
-        );
-        return json({ object: "list", data: matched, has_more: false, next_cursor: null });
-      }
-
-      if (request.method === "POST" && url.pathname === "/v2/alerts/silences") {
-        const payload = body as Record<string, unknown>;
-        const id = `sil_${state.nextIdCounter++}`;
-        const silence: Record<string, unknown> = {
-          id,
-          object: "alert_silence",
-          reason: payload["reason"],
-          matchers: payload["matchers"],
-          status: "active",
-          starts_at: new Date().toISOString(),
-          ends_at: payload["ends_at"],
-        };
-        state.silences.set(id, silence);
-        return json(silence);
-      }
-
-      const endSilenceMatch = /^\/v2\/alerts\/silences\/([^/]+)\/end$/.exec(url.pathname);
-      if (request.method === "POST" && endSilenceMatch !== null) {
-        const id = decodeURIComponent(endSilenceMatch[1]!);
-        const existing = state.silences.get(id);
-        if (existing === undefined) return json({ error: "not_found" }, 404);
-        const ended = { ...existing, status: "ended" };
-        state.silences.set(id, ended);
-        return json(ended);
-      }
-
-      // --- Logs ---
-      if (request.method === "POST" && url.pathname === "/v2/logs/breakdown") {
-        return json({
-          object: "log_breakdown",
-          aggregation: "count",
-          group_by: "service",
-          data: state.logBreakdown,
-        });
-      }
-
-      if (request.method === "POST" && url.pathname === "/v2/logs/search") {
-        const payload = body as Record<string, unknown>;
-        const cursorKey = typeof payload["cursor"] === "string" ? payload["cursor"] : "__first__";
-        const page = state.logSearchPages[cursorKey] ?? { data: [], next_cursor: null };
-        return json({ object: "list", data: page.data, has_more: page.next_cursor !== null, next_cursor: page.next_cursor });
-      }
-
-      return json({ error: `unhandled route ${request.method} ${url.pathname}` }, 404);
+    fetch: async (request) => {
+      const { pathname, searchParams } = new URL(request.url);
+      const headers: Record<string, string> = {};
+      request.headers.forEach((value, name) => { headers[name] = value; });
+      const seen: Seen = { method: request.method, path: pathname, query: Object.fromEntries(searchParams), headers, rawBody: await request.text() };
+      this.seen.push(seen);
+      const maybeOwn = Option.fromUndefinedOr(this.answers.get(`${seen.method} ${seen.path}`));
+      if (Option.isSome(maybeOwn)) return maybeOwn.value(seen);
+      if (Option.isSome(this.maybeEveryCall) && pathname.startsWith("/v2/")) return this.maybeEveryCall.value();
+      return this.answer(seen);
     },
   });
 
-  const baseUrl = `http://127.0.0.1:${server.port}`;
+  readonly address = this.server.url.origin;
 
-  return {
-    state,
-    baseUrl,
-    stop: () => server.stop(true),
-  };
+  /** The requests with that method and path, in order. */
+  sent(method: string, path: string): ReadonlyArray<Seen> {
+    return this.seen.filter((request) => request.method === method && request.path === path);
+  }
+
+  /** The bodies of the requests with that method and path, in order. */
+  bodies(method: string, path: string): ReadonlyArray<Json> {
+    return this.sent(method, path).map(bodyOf);
+  }
+
+  async stop(): Promise<void> {
+    await this.server.stop(true);
+  }
+
+  private poll(): Response {
+    const next = Option.getOrThrow(Arr.head(this.polls));
+    if (this.polls.length > 1) this.polls = this.polls.slice(1);
+    switch (next.kind) {
+      case "slowDown": return Response.json({ error: "rate_limited" }, { status: 429, headers: { "retry-after": "5" } });
+      case "pending": return Response.json({ status: "pending", interval: 2 });
+      case "complete": return Response.json({ status: "complete", token: next.token, orgId: "org_maple_1", userId: "user_maple_1" });
+      default: return Response.json({ status: next.kind });
+    }
+  }
+
+  private answer(request: Seen): Response {
+    const { method, path, query } = request;
+    switch (`${method} ${path}`) {
+      case "POST /api/auth/cli/device": return Response.json({
+        deviceCode: "dev_code_abc123", userCode: "MAPLE-4242", expiresIn: 600, interval: 2,
+        verificationUri: `${this.verificationOrigin}/cli/device`,
+        verificationUriComplete: `${this.verificationOrigin}/cli/device?code=MAPLE-4242`,
+      });
+      case "POST /api/auth/cli/device/token": return this.poll();
+      case "GET /api/auth/session": return Response.json(this.session);
+      case "DELETE /api/auth/cli/session": return Response.json({ revoked: true });
+      case "GET /v2/organization": return Response.json({ object: "organization", ...this.organization });
+      case "POST /v2/sources": {
+        const id = this.newId("src");
+        this.sources = [...this.sources, id];
+        return Response.json({ object: "source", kind: "token", ...bodyOf(request), id, secret: `maple_src_secret_${id}` });
+      }
+      case "POST /v1/metrics":
+      case "POST /v1/logs": return Response.json({});
+      case "GET /v2/metrics": return page(this.metrics.filter(({ name, service_name }) =>
+        Option.contains(Rec.get(query, "service_name"), service_name) && Option.match(Rec.get(query, "search"), { onNone: () => true, onSome: (part) => name.includes(part) })));
+      case "POST /v2/metrics/timeseries": return Response.json({ object: "metric_timeseries", series: [] });
+      case "POST /v2/metrics/prometheus/api/v1/query_range": return Response.json({ status: "success", data: { resultType: "matrix", result: [] } });
+      case "POST /v2/logs/breakdown":
+      case "POST /v2/logs/search": return page([]);
+      case "GET /v2/alerts/rules": return page([...this.rules.values()]);
+      case "POST /v2/alerts/rules": return this.keep(this.rules, { object: "alert_rule", ...wire('{"last_evaluated_at":null}'), ...bodyOf(request), id: this.newId("alrt") });
+      case "GET /v2/alerts/incidents": return page(this.incidents.filter((incident) => Option.contains(Rec.get(query, "rule_id"), incident["rule_id"])));
+      case "GET /v2/alerts/silences": return page([...this.silences.values()].filter(({ status }) => Option.contains(Rec.get(query, "status"), status)));
+      case "POST /v2/alerts/silences": return this.keep(this.silences, { object: "alert_silence", ...bodyOf(request), status: "active", id: this.newId("sil") });
+      default: return this.answerOnOne(request);
+    }
+  }
+
+  /** A request on one source, rule or silence, whose id is in the path. */
+  private answerOnOne(request: Seen): Response {
+    const { method, path } = request;
+    const segments = path.split("/").slice(2).map(decodeURIComponent);
+    const segment = (index: number): string => Option.getOrElse(Arr.get(segments, index), () => "");
+    if (method === "DELETE" && segment(0) === "sources") return Response.json({ deleted: true });
+    if (segment(0) !== "alerts") return notFound();
+    if (method === "GET" && segment(1) === "rules" && segment(3) === "checks") return page(this.checks);
+    const kept = segment(1) === "rules" ? this.rules : this.silences;
+    return pipe(Option.fromUndefinedOr(kept.get(segment(2))), Option.match({
+      onNone: notFound,
+      onSome: (one) => {
+        if (method === "GET") return Response.json(one);
+        if (method === "DELETE") { kept.delete(segment(2)); return Response.json({ deleted: true }); }
+        return this.keep(kept, method === "PATCH" ? { ...one, ...bodyOf(request) } : { ...one, status: "ended" });
+      },
+    }));
+  }
+
+  private newId(kind: string): string {
+    this.made += 1;
+    return `${kind}_${this.made}`;
+  }
+
+  private keep(kept: Map<string, Json>, one: Json): Response {
+    kept.set(String(one["id"]), one);
+    return Response.json(one);
+  }
 }

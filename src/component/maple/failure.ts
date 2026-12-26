@@ -29,12 +29,18 @@ export type RefusalCode = keyof typeof REFUSALS;
  */
 export class MapleFailure extends Data.TaggedError("MapleFailure")<{
   readonly message: string;
-  readonly code?: RefusalCode;
-  readonly signInExpired?: true;
+  readonly maybeCode: Option.Option<RefusalCode>;
+  readonly signInExpired: boolean;
 }> {}
 
-export const toSystemFailure = (error: MapleFailure): SystemFailure =>
-  ({ _tag: "SystemFailure", message: error.message, maybeCode: Option.fromUndefinedOr(error.code) });
+/** A failure that says nothing of the sign-in's API key. */
+export const mapleFailed = (message: string, maybeCode = Option.none<RefusalCode>()): MapleFailure =>
+  new MapleFailure({ message, maybeCode, signInExpired: false });
+
+/** The failure `REFUSALS` words. */
+export const refusal = (code: RefusalCode): MapleFailure => mapleFailed(REFUSALS[code], Option.some(code));
+
+export const toSystemFailure = ({ message, maybeCode }: MapleFailure): SystemFailure => ({ _tag: "SystemFailure", message, maybeCode });
 
 /** The failure of a connection's own call: a refused API key is an expired sign-in. */
-export const toSystemError = (error: MapleFailure): SystemError => error.signInExpired === true ? signInExpired : toSystemFailure(error);
+export const toSystemError = (error: MapleFailure): SystemError => error.signInExpired ? signInExpired : toSystemFailure(error);

@@ -1,4 +1,4 @@
-import { Effect, Option, Result } from "effect";
+import { Effect, Option, Record as Rec, Result } from "effect";
 import { defineDeviceSignIn, DeviceVerification, type DeviceSignInAttempt } from "jive-abstract-connector";
 import { mapleIdentity } from "../identity";
 import { MAPLE_ORIGINS, parseMapleRegion } from "../regions";
@@ -29,10 +29,10 @@ export const { start, poll, present, reserve, cancelStart, activate, claim, fini
   begin: async ({ inputs, requested }) => {
     const asked = connector.request(requested);
     if (asked.status === "refused") return asked;
-    const regionInput = inputs["region"] ?? env.MAPLE_REGION;
-    const maybeRegion = parseMapleRegion(regionInput);
+    const maybeAsked = Option.orElse(Rec.get(inputs, "region"), () => Option.fromUndefinedOr(env.MAPLE_REGION));
+    const maybeRegion = parseMapleRegion(maybeAsked);
     if (Option.isNone(maybeRegion)) {
-      return { status: "refused", reason: `Unsupported Maple region "${regionInput}". Use "us" or "eu".` };
+      return { status: "refused", reason: `Unsupported Maple region "${Option.getOrElse(maybeAsked, () => "")}". Use "us" or "eu".` };
     }
     const started = await Effect.runPromise(Effect.result(startMapleDevice(maybeRegion.value)));
     if (Result.isFailure(started)) return { status: "failed" };
@@ -46,14 +46,9 @@ export const { start, poll, present, reserve, cancelStart, activate, claim, fini
     };
   },
   approve: async (ctx, { organization, uses, deviceCode, requested }): Promise<DeviceSignInAttempt> => {
-    const only = uses[0];
-    if (
-      uses.length !== 1
-      || only === undefined
-      || only.organization !== organization
-      || only.reach.length !== 1
-      || only.reach[0] !== REACH_EVERYTHING
-    ) {
+    const servesOnlyItself = uses.length === 1 && uses.every((use) =>
+      use.organization === organization && use.reach.length === 1 && use.reach.every((namespace) => namespace === REACH_EVERYTHING));
+    if (!servesOnlyItself) {
       return { status: "refused", reason: ONLY_THE_STARTING_ORGANIZATION };
     }
     const blob = deviceCode.startsWith("{")

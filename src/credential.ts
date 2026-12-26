@@ -1,3 +1,5 @@
+import { Option } from "effect";
+
 /** One checked box on the connector's page: one resource type of one provider. */
 export interface RequestedResource {
   readonly provider: string;
@@ -70,10 +72,11 @@ export function credentialFor({ requested }: { readonly requested: ReadonlyArray
  */
 export function resourcesCoveredBy(input: {
   readonly permissions: ReadonlyArray<string>;
-  readonly namespaces: ReadonlyArray<string> | null | undefined;
+  /** The namespaces a custom role is limited to; none for a role that isn't. */
+  readonly maybeNamespaces: Option.Option<ReadonlyArray<string>>;
   readonly hasIngestSource: boolean;
 }): ReadonlyArray<RequestedResource> {
-  if (input.namespaces !== undefined && input.namespaces !== null) return [];
+  if (Option.isSome(input.maybeNamespaces)) return [];
   const granted = new Set(input.permissions);
   const covered: Array<RequestedResource> = [];
   for (const key of ORDER) {

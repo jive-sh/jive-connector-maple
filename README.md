@@ -68,5 +68,6 @@ bun run codegen
 bun run jive:cicd:get-config
 bun run jive:cicd:build
 bun run jive:cicd:audit
-bunx tsc --noEmit
 ```
+
+The audit type-checks, tests, lints and format-checks the package with [the settings every Jive package shares](https://github.com/jive-sh/jive-abstract-library#the-shared-lint-and-format-settings), which ban `null` and `undefined`: what may be absent is an `Option`. No test calls Maple itself.
