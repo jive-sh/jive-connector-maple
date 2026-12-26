@@ -1,0 +1,979 @@
+/* eslint-disable */
+/**
+ * Generated `ComponentApi` utility.
+ *
+ * THIS CODE IS AUTOMATICALLY GENERATED.
+ *
+ * To regenerate, run `npx convex dev`.
+ * @module
+ */
+
+import type { FunctionReference } from "convex/server";
+
+/**
+ * A utility for referencing a Convex component's exposed API.
+ *
+ * Useful when expecting a parameter like `components.myComponent`.
+ * Usage:
+ * ```ts
+ * async function myFunction(ctx: QueryCtx, component: ComponentApi) {
+ *   return ctx.runQuery(component.someFile.someQuery, { ...args });
+ * }
+ * ```
+ */
+export type ComponentApi<Name extends string | undefined = string | undefined> =
+  {
+    connection: {
+      activateAdditionalAccounts: FunctionReference<
+        "mutation",
+        "internal",
+        { organization: string },
+        null,
+        Name
+      >;
+      additionalAccountsActive: FunctionReference<
+        "query",
+        "internal",
+        { organization: string },
+        boolean,
+        Name
+      >;
+      allow: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          connection: string;
+          grants: Array<{
+            immutableId?: string;
+            instance: string;
+            permission: string;
+            resourceType: string;
+          }>;
+          holder: string;
+          organization: string;
+        },
+        null,
+        Name
+      >;
+      connect: FunctionReference<
+        "action",
+        "internal",
+        {
+          blob: string;
+          organization: string;
+          reach: Array<string>;
+          requested: Array<{ provider: string; resourceType: string }>;
+        },
+        | {
+            account: { id: string; name: string };
+            connection: string;
+            previousNotEnded?: string;
+            status: "connected";
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      connectShared: FunctionReference<
+        "action",
+        "internal",
+        {
+          blob: string;
+          owner: string;
+          requested: Array<{ provider: string; resourceType: string }>;
+          uses: Array<{ organization: string; reach: Array<string> }>;
+        },
+        | {
+            account: { id: string; name: string };
+            connection: string;
+            previousNotEnded?: string;
+            status: "connected";
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      disconnect: FunctionReference<
+        "action",
+        "internal",
+        {
+          connection: string;
+          forgetUnreadable?: boolean;
+          organization: string;
+        },
+        | { notEnded?: string; status: "disconnected" }
+        | { status: "missing" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      exportSealed: FunctionReference<
+        "query",
+        "internal",
+        { connection: string; organization: string },
+        {
+          account: { id: string; name: string };
+          expiresAt: number | null;
+          keyVersion: number;
+          organization: string;
+          reach: Array<string>;
+          refreshable: boolean;
+          resources: Array<{ provider: string; resourceType: string }>;
+          sealed: string;
+          system: string;
+          uses?: Array<{ organization: string; reach: Array<string> }>;
+        } | null,
+        Name
+      >;
+      forOrganization: FunctionReference<
+        "query",
+        "internal",
+        { organization: string },
+        Array<{
+          account: { id: string; name: string };
+          connection: string;
+          expiresAt: number | null;
+          resources: Array<{ provider: string; resourceType: string }>;
+        }>,
+        Name
+      >;
+      importSealed: FunctionReference<
+        "action",
+        "internal",
+        {
+          account: { id: string; name: string };
+          expiresAt: number | null;
+          fromSystem: string;
+          keyVersion: number;
+          organization: string;
+          reach: Array<string>;
+          refreshable: boolean;
+          resources: Array<{ provider: string; resourceType: string }>;
+          sealed: string;
+          uses?: Array<{ organization: string; reach: Array<string> }>;
+        },
+        | {
+            account: { id: string; name: string };
+            connection: string;
+            previousNotEnded?: string;
+            status: "connected";
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      issue: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          grant: {
+            immutableId?: string;
+            instance: string;
+            permission: string;
+            resourceType: string;
+          };
+          job: {
+            environment: string | null;
+            idToken: string | null;
+            repository: { id: string; name: string; owner: string };
+            step: "context" | "build" | "deploy";
+          };
+        },
+        | {
+            expiresAt: number | null;
+            status: "issued";
+            variables: Record<string, string>;
+          }
+        | { reason: string; status: "unavailable" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      offers: FunctionReference<
+        "query",
+        "internal",
+        {},
+        Array<{
+          description: string;
+          label: string;
+          permissions: Array<string>;
+          provider: string;
+          resourceType: string;
+        }>,
+        Name
+      >;
+      ofOrganization: FunctionReference<
+        "query",
+        "internal",
+        { organization: string },
+        | { connection: string; status: "connected" }
+        | { status: "missing" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      request: FunctionReference<
+        "query",
+        "internal",
+        {
+          replacing?: { connection: string; organization: string };
+          requested: Array<{ provider: string; resourceType: string }>;
+        },
+        | {
+            request: {
+              parameters: Record<string, string>;
+              scopes: Array<string>;
+            };
+            status: "ready";
+            warning: string;
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      schema: FunctionReference<
+        "query",
+        "internal",
+        {},
+        Array<{
+          provider: string;
+          resourceTypes: Array<{
+            changes: any;
+            description: string;
+            idParts?: Array<string>;
+            label: string;
+            module: string;
+            name: string;
+            operations: Array<{
+              args: Record<string, { fieldType: any; optional: boolean }>;
+              authorizeAt?: "createdIn";
+              idArguments: Array<{
+                argument: string;
+                permission: string;
+                resourceType: string;
+              }>;
+              name: string;
+              requires: string;
+              returns: any;
+            }>;
+            parent: any;
+            permissions: Array<string>;
+            requires: {
+              create: string;
+              get: string;
+              list: string;
+              remove: string;
+              update: string;
+            };
+            resource: any;
+            spec: any;
+          }>;
+        }>,
+        Name
+      >;
+      status: FunctionReference<
+        "query",
+        "internal",
+        { connection: string; organization: string },
+        | {
+            account: { id: string; name: string };
+            expiresAt: number | null;
+            status: "connected";
+          }
+        | { status: "missing" },
+        Name
+      >;
+      types: FunctionReference<
+        "query",
+        "internal",
+        {},
+        Array<{ permissions: Array<string>; provider: string; type: string }>,
+        Name
+      >;
+    };
+    deviceSignIn: {
+      poll: FunctionReference<
+        "action",
+        "internal",
+        {
+          organization?: string;
+          owner: string;
+          requestId: string;
+          uses: Array<{ organization: string; reach: Array<string> }>;
+        },
+        | { pollAfterMs: number; status: "pending" }
+        | {
+            account: string;
+            connectionId?: string;
+            previousNotEnded?: string;
+            status: "connected";
+          }
+        | { reason: string; status: "denied" }
+        | { status: "expired" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      present: FunctionReference<
+        "query",
+        "internal",
+        { organization: string; owner: string; requestId: string },
+        {
+          expiresAt: number;
+          pollAfterMs: number;
+          requestId: string;
+          status: "started";
+          userCode: string;
+          verificationUrl: string;
+          verificationUrlComplete?: string;
+        } | null,
+        Name
+      >;
+      start: FunctionReference<
+        "action",
+        "internal",
+        {
+          inputs?: Record<string, string>;
+          organization: string;
+          owner: string;
+          requested: Array<{ provider: string; resourceType: string }>;
+        },
+        | {
+            expiresAt: number;
+            pollAfterMs: number;
+            requestId: string;
+            status: "started";
+            userCode: string;
+            verificationUrl: string;
+            verificationUrlComplete?: string;
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+    };
+    logs: {
+      create: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          spec: {};
+        },
+        | {
+            resource: { id: string; namespace: string; stream: string };
+            status: "ready";
+          }
+        | { retryAfterSeconds: number; status: "inProgress" }
+        | { reason: string; status: "personNeeded"; url: string }
+        | {
+            passkeyId?: string;
+            reason: string;
+            rpId: string;
+            status: "passkeyApproval";
+            url: string;
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      get: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          id: string;
+        },
+        | {
+            resource: { id: string; namespace: string; stream: string };
+            status: "found";
+          }
+        | { status: "missing" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      ingest: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          entries: Array<{
+            attributes?: Record<string, string>;
+            body: string;
+            severity: "debug" | "info" | "warn" | "error" | "fatal";
+            timestamp: number;
+          }>;
+          id: string;
+        },
+        | { count: number; status: "accepted" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      list: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          parent: { namespace: string };
+        },
+        | {
+            resources: Array<{ id: string; namespace: string; stream: string }>;
+            status: "listed";
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      query: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          cursor?: string;
+          from: number;
+          id: string;
+          limit?: number;
+          search?: string;
+          severity?: "debug" | "info" | "warn" | "error" | "fatal";
+          to: number;
+        },
+        | {
+            cursor: string | null;
+            entries: Array<{
+              attributes: Record<string, string>;
+              body: string;
+              severity: "debug" | "info" | "warn" | "error" | "fatal";
+              timestamp: number;
+            }>;
+            status: "listed";
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      remove: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          id: string;
+        },
+        | { status: "removed" }
+        | { status: "missing" }
+        | { reason: string; status: "personNeeded"; url: string }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      update: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          changes: {};
+          connection: string;
+          id: string;
+        },
+        | {
+            resource: { id: string; namespace: string; stream: string };
+            status: "ready";
+          }
+        | { retryAfterSeconds: number; status: "inProgress" }
+        | { reason: string; status: "personNeeded"; url: string }
+        | {
+            passkeyId?: string;
+            reason: string;
+            rpId: string;
+            status: "passkeyApproval";
+            url: string;
+          }
+        | { reason: string; status: "refused" }
+        | { status: "missing" },
+        Name
+      >;
+    };
+    metrics: {
+      create: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          spec: {};
+        },
+        | {
+            resource: {
+              id: string;
+              kind: "gauge" | "counter" | "histogram";
+              name: string;
+              namespace: string;
+              unit: string | null;
+            };
+            status: "ready";
+          }
+        | { retryAfterSeconds: number; status: "inProgress" }
+        | { reason: string; status: "personNeeded"; url: string }
+        | {
+            passkeyId?: string;
+            reason: string;
+            rpId: string;
+            status: "passkeyApproval";
+            url: string;
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      get: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          id: string;
+        },
+        | {
+            resource: {
+              id: string;
+              kind: "gauge" | "counter" | "histogram";
+              name: string;
+              namespace: string;
+              unit: string | null;
+            };
+            status: "found";
+          }
+        | { status: "missing" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      ingest: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          id: string;
+          samples: Array<{
+            attributes?: Record<string, string>;
+            kind: "gauge" | "counter" | "histogram";
+            timestamp: number;
+            value: number;
+          }>;
+        },
+        | { count: number; status: "accepted" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      ingestBatch: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          id: string;
+          metrics: Array<{
+            name: string;
+            samples: Array<{
+              attributes?: Record<string, string>;
+              kind: "gauge" | "counter" | "histogram";
+              timestamp: number;
+              value: number;
+            }>;
+            unit?: string;
+          }>;
+        },
+        | { count: number; status: "accepted" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      list: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          parent: { namespace: string };
+        },
+        | {
+            resources: Array<{
+              id: string;
+              kind: "gauge" | "counter" | "histogram";
+              name: string;
+              namespace: string;
+              unit: string | null;
+            }>;
+            status: "listed";
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      query: FunctionReference<
+        "action",
+        "internal",
+        {
+          aggregation: "avg" | "sum" | "min" | "max" | "count" | "p95" | "p99";
+          caller: { holder: string; organization: string };
+          connection: string;
+          filter?: Record<string, string>;
+          from: number;
+          groupBy?: Array<string>;
+          id: string;
+          stepSeconds?: number;
+          to: number;
+        },
+        | {
+            series: Array<{
+              attributes: Record<string, string>;
+              points: Array<{ timestamp: number; value: number }>;
+            }>;
+            status: "queried";
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      remove: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          id: string;
+        },
+        | { status: "removed" }
+        | { status: "missing" }
+        | { reason: string; status: "personNeeded"; url: string }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      update: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          changes: {};
+          connection: string;
+          id: string;
+        },
+        | {
+            resource: {
+              id: string;
+              kind: "gauge" | "counter" | "histogram";
+              name: string;
+              namespace: string;
+              unit: string | null;
+            };
+            status: "ready";
+          }
+        | { retryAfterSeconds: number; status: "inProgress" }
+        | { reason: string; status: "personNeeded"; url: string }
+        | {
+            passkeyId?: string;
+            reason: string;
+            rpId: string;
+            status: "passkeyApproval";
+            url: string;
+          }
+        | { reason: string; status: "refused" }
+        | { status: "missing" },
+        Name
+      >;
+    };
+    monitors: {
+      create: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          spec: {
+            enabled?: boolean;
+            message: string;
+            name: string;
+            namespace: string;
+            operator: "gt" | "gte" | "lt" | "lte";
+            query:
+              | {
+                  aggregation:
+                    "avg" | "sum" | "min" | "max" | "count" | "p95" | "p99";
+                  filter?: Record<string, string>;
+                  kind: "metric";
+                  metric: string;
+                }
+              | {
+                  filter?: Record<string, string>;
+                  kind: "log";
+                  search: string;
+                  severity?: "debug" | "info" | "warn" | "error" | "fatal";
+                }
+              | { expression: string; kind: "raw" };
+            severity?: "warning" | "critical";
+            threshold: number;
+            windowSeconds: number;
+          };
+        },
+        | {
+            resource: {
+              enabled: boolean;
+              id: string;
+              immutableId: string;
+              message: string;
+              mutedUntil: number | null;
+              name: string;
+              namespace: string;
+              operator: "gt" | "gte" | "lt" | "lte";
+              query:
+                | {
+                    aggregation:
+                      "avg" | "sum" | "min" | "max" | "count" | "p95" | "p99";
+                    filter?: Record<string, string>;
+                    kind: "metric";
+                    metric: string;
+                  }
+                | {
+                    filter?: Record<string, string>;
+                    kind: "log";
+                    search: string;
+                    severity?: "debug" | "info" | "warn" | "error" | "fatal";
+                  }
+                | { expression: string; kind: "raw" };
+              severity: "warning" | "critical";
+              state: "ok" | "warn" | "alert" | "noData";
+              threshold: number;
+              url: string | null;
+              windowSeconds: number;
+            };
+            status: "ready";
+          }
+        | { retryAfterSeconds: number; status: "inProgress" }
+        | { reason: string; status: "personNeeded"; url: string }
+        | {
+            passkeyId?: string;
+            reason: string;
+            rpId: string;
+            status: "passkeyApproval";
+            url: string;
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      get: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          id: string;
+        },
+        | {
+            resource: {
+              enabled: boolean;
+              id: string;
+              immutableId: string;
+              message: string;
+              mutedUntil: number | null;
+              name: string;
+              namespace: string;
+              operator: "gt" | "gte" | "lt" | "lte";
+              query:
+                | {
+                    aggregation:
+                      "avg" | "sum" | "min" | "max" | "count" | "p95" | "p99";
+                    filter?: Record<string, string>;
+                    kind: "metric";
+                    metric: string;
+                  }
+                | {
+                    filter?: Record<string, string>;
+                    kind: "log";
+                    search: string;
+                    severity?: "debug" | "info" | "warn" | "error" | "fatal";
+                  }
+                | { expression: string; kind: "raw" };
+              severity: "warning" | "critical";
+              state: "ok" | "warn" | "alert" | "noData";
+              threshold: number;
+              url: string | null;
+              windowSeconds: number;
+            };
+            status: "found";
+          }
+        | { status: "missing" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      list: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          parent: { namespace: string };
+        },
+        | {
+            resources: Array<{
+              enabled: boolean;
+              id: string;
+              immutableId: string;
+              message: string;
+              mutedUntil: number | null;
+              name: string;
+              namespace: string;
+              operator: "gt" | "gte" | "lt" | "lte";
+              query:
+                | {
+                    aggregation:
+                      "avg" | "sum" | "min" | "max" | "count" | "p95" | "p99";
+                    filter?: Record<string, string>;
+                    kind: "metric";
+                    metric: string;
+                  }
+                | {
+                    filter?: Record<string, string>;
+                    kind: "log";
+                    search: string;
+                    severity?: "debug" | "info" | "warn" | "error" | "fatal";
+                  }
+                | { expression: string; kind: "raw" };
+              severity: "warning" | "critical";
+              state: "ok" | "warn" | "alert" | "noData";
+              threshold: number;
+              url: string | null;
+              windowSeconds: number;
+            }>;
+            status: "listed";
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      mute: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          id: string;
+          reason: string;
+          until: number;
+        },
+        | { mutedUntil: number; silenceId: string; status: "muted" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      remove: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          id: string;
+        },
+        | { status: "removed" }
+        | { status: "missing" }
+        | { reason: string; status: "personNeeded"; url: string }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      status: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          id: string;
+        },
+        | {
+            enabled: boolean;
+            lastTriggeredAt: number | null;
+            mutedUntil: number | null;
+            state: "ok" | "warn" | "alert" | "noData";
+            status: "found";
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      unmute: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          id: string;
+          silenceId?: string;
+        },
+        { status: "unmuted" } | { reason: string; status: "refused" },
+        Name
+      >;
+      update: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          changes: {
+            enabled?: boolean;
+            message?: string;
+            name?: string;
+            operator?: "gt" | "gte" | "lt" | "lte";
+            query?:
+              | {
+                  aggregation:
+                    "avg" | "sum" | "min" | "max" | "count" | "p95" | "p99";
+                  filter?: Record<string, string>;
+                  kind: "metric";
+                  metric: string;
+                }
+              | {
+                  filter?: Record<string, string>;
+                  kind: "log";
+                  search: string;
+                  severity?: "debug" | "info" | "warn" | "error" | "fatal";
+                }
+              | { expression: string; kind: "raw" };
+            severity?: "warning" | "critical";
+            threshold?: number;
+            windowSeconds?: number;
+          };
+          connection: string;
+          id: string;
+        },
+        | {
+            resource: {
+              enabled: boolean;
+              id: string;
+              immutableId: string;
+              message: string;
+              mutedUntil: number | null;
+              name: string;
+              namespace: string;
+              operator: "gt" | "gte" | "lt" | "lte";
+              query:
+                | {
+                    aggregation:
+                      "avg" | "sum" | "min" | "max" | "count" | "p95" | "p99";
+                    filter?: Record<string, string>;
+                    kind: "metric";
+                    metric: string;
+                  }
+                | {
+                    filter?: Record<string, string>;
+                    kind: "log";
+                    search: string;
+                    severity?: "debug" | "info" | "warn" | "error" | "fatal";
+                  }
+                | { expression: string; kind: "raw" };
+              severity: "warning" | "critical";
+              state: "ok" | "warn" | "alert" | "noData";
+              threshold: number;
+              url: string | null;
+              windowSeconds: number;
+            };
+            status: "ready";
+          }
+        | { retryAfterSeconds: number; status: "inProgress" }
+        | { reason: string; status: "personNeeded"; url: string }
+        | {
+            passkeyId?: string;
+            reason: string;
+            rpId: string;
+            status: "passkeyApproval";
+            url: string;
+          }
+        | { reason: string; status: "refused" }
+        | { status: "missing" },
+        Name
+      >;
+    };
+  };

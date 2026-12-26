@@ -1,2 +1,68 @@
 # jive-connector-maple
-A Jive connector for Maple: observability provider (metrics, monitors, and logs) with one-tap browser device sign-in and sealed credentials.
+
+A public Jive connector for [Maple](https://maple.dev), implementing `jive-resource-provider-observability@0.1.0` on `jive-abstract-connector@0.12.0` as a Convex component for organization Convex servers.
+
+## What it implements
+
+`jive-connector-maple` exposes the `observability` provider's three resource types behind `jive-abstract-connector`'s grant, reach, and credential-sealing gate:
+
+- **Metrics (`metrics` module / `observability.metric`):**
+  - `list`, `get` via Maple `/v2/metrics`
+  - `ingest`, `ingestBatch` via Maple OTLP/HTTP JSON (`POST /v1/metrics` authenticated with the connection's sealed managed source token)
+  - `query` via Maple `POST /v2/metrics/timeseries` (single-metric queries with optional single attribute grouping) and `POST /v2/metrics/prometheus/api/v1/query_range` (multi-label filtering or multi-key grouping with escaped PromQL)
+  - `create`, `update`, `remove` return `refused` because metrics are created implicitly on ingest
+- **Monitors (`monitors` module / `observability.monitor`):**
+  - `create`, `get`, `list`, `update`, `remove` via Maple `/v2/alerts/rules`, namespace-scoped with `ns:<namespace>` tags (max 32 characters total) and `@maple/query-model`-conformant `query_builder_draft` (for `metric` and `log` monitors) or `raw_query_sql` (for `raw` monitors)
+  - `windowSeconds` validated as a whole number of minutes in `60..86400` (`1..1440` minutes)
+  - `status` composing Maple's rule, latest incident, active silences, and latest check into `ok | warn | alert | noData`
+  - `mute` and `unmute` via Maple `/v2/alerts/silences` and `/v2/alerts/silences/:id/end`
+- **Logs (`logs` module / `observability.log`):**
+  - `list`, `get` via Maple `POST /v2/logs/breakdown` and `POST /v2/logs/search`
+  - `ingest` via Maple OTLP/HTTP JSON (`POST /v1/logs` with canonical OTLP severity numbers `5/9/13/17/21`)
+  - `query` via Maple `POST /v2/logs/search` with text search, minimum severity, limit, and cursor pagination
+  - `create`, `update`, `remove` return `refused` because log streams are created implicitly on ingest
+
+## Regional support (US & EU)
+
+`jive-connector-maple` supports both Maple regions out of the box via `defineDeviceSignIn({ origins: ["https://app.maple.dev", "https://app.eu.maple.dev"] })`:
+
+| Region | API Host | Dashboard Origin | OTLP Ingest Host |
+| --- | --- | --- | --- |
+| `us` (default) | `https://api.maple.dev` | `https://app.maple.dev` | `https://ingest.maple.dev` |
+| `eu` | `https://api.eu.maple.dev` | `https://app.eu.maple.dev` | `https://ingest.eu.maple.dev` |
+
+Set the component environment variable `MAPLE_REGION` to `"eu"` (or pass `inputs: { region: "eu" }` when starting device sign-in) to target EU hosts. The chosen region is sealed alongside the connection credentials so all subsequent API, ingest, and disconnect calls use the same region.
+
+## Sealed credentials and managed source lifecycle
+
+- **One-tap browser device sign-in:** Uses Maple's CLI device flow (`POST /api/auth/cli/device` and `POST /api/auth/cli/device/token`).
+- **Session validation:** Before sealing, the connector reads `GET /api/auth/session` and rejects namespace-limited custom roles (`namespaces !== undefined`) or accounts lacking the required permissions for the requested resources.
+- **Managed OTLP token source:** When `metric` or `log` is requested, the connector automatically creates one reusable private token source (`POST /v2/sources`, `platform: "opentelemetry"`, `allowed_signals: ["metrics", "logs"]`) and seals both the CLI API key and the source secret inside the component under `CONNECTION_KEY`.
+- **Zero credentials leaked outside the org Convex server:** `connection.issue` always returns `unavailable` — CI pipelines and callers invoke observability resource actions directly through the organization's Convex server with zero GitHub Actions secrets. Both `apiKey` and `sourceSecret` are registered with `secretsOf` so `jive-abstract-connector` scrubs them from any failure message.
+- **Rollback and disconnect cleanup:** Any failure during sign-in setup deletes any newly created source and revokes the CLI session (`DELETE /api/auth/cli/session`). Disconnecting a connection best-effort deletes the managed source (`DELETE /v2/sources/:id`, ignoring 404) and revokes the CLI session.
+- **Token lifetime:** Maple CLI API keys expire after 90 days and cannot be refreshed (`refreshable: false`); reconnect via device sign-in when expired.
+
+## Required Maple permissions
+
+| Resource type | Required Maple permissions |
+| --- | --- |
+| `observability.metric` | `telemetry:read`, `sources:manage` |
+| `observability.monitor` | `telemetry:read`, `alerts:manage` |
+| `observability.log` | `telemetry:read`, `sources:manage` |
+
+## Component environment variables
+
+- `CONNECTION_KEY` — AES sealing key used by `jive-abstract-connector` (required for sign-in and resource calls).
+- `MAPLE_REGION` — `"us"` (default) or `"eu"`.
+- `MAPLE_API_URL`, `MAPLE_APP_URL`, `MAPLE_INGEST_URL` — optional host overrides (HTTPS required; `http://127.0.0.1:<port>` permitted for local test fakes).
+
+## Development
+
+```bash
+bun install
+bun run codegen
+bun run jive:cicd:get-config
+bun run jive:cicd:build
+bun run jive:cicd:audit
+bunx tsc --noEmit
+```
