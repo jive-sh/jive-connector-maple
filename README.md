@@ -1,6 +1,6 @@
 # jive-connector-maple
 
-A public Jive connector for [Maple](https://maple.dev), implementing `jive-resource-provider-observability@0.3.0` on `jive-abstract-connector@0.14.0` as a Convex component for organization Convex servers.
+A public Jive connector for [Maple](https://maple.dev), implementing `jive-resource-provider-observability@0.3.0` on `jive-abstract-connector@0.23.0` as a Convex component for organization Convex servers.
 
 ## What it implements
 
