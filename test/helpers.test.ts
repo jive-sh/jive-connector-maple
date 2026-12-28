@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect, Option, Result } from "effect";
 import { credentialFor, needsIngestSource, resourcesCoveredBy } from "../src/credential";
 import { mapleIdentity } from "../src/identity";
+import { encodeDashboardVariable, encodeDashboardWidget, encodeTimeRange, panelTypeToMaple } from "../src/component/maple/dashboards";
 import { buildMapleRuleQueryFields, quoteWhereClauseValue, validateNamespaceTag, validateWindowSeconds } from "../src/component/maple/monitors";
 import {
   buildOtlpLogsPayload,
@@ -41,21 +42,27 @@ describe("credentials and permissions", () => {
     expect(needsIngestSource(monitorOnly)).toBe(false);
     expect(credentialFor({ requested: monitorOnly }).request.scopes).toEqual(["telemetry:read", "alerts:manage"]);
 
-    const allThree = [
+    const allFour = [
       { provider: "observability", resourceType: "metric" },
       { provider: "observability", resourceType: "monitor" },
       { provider: "observability", resourceType: "log" },
+      { provider: "observability", resourceType: "dashboard" },
     ];
-    expect(needsIngestSource(allThree)).toBe(true);
-    expect(credentialFor({ requested: allThree }).request.scopes).toEqual(["telemetry:read", "sources:manage", "alerts:manage"]);
+    expect(needsIngestSource(allFour)).toBe(true);
+    expect(credentialFor({ requested: allFour }).request.scopes).toEqual(["telemetry:read", "sources:manage", "alerts:manage", "dashboards:edit"]);
+
+    const dashboardOnly = [{ provider: "observability", resourceType: "dashboard" }];
+    expect(needsIngestSource(dashboardOnly)).toBe(false);
+    expect(credentialFor({ requested: dashboardOnly }).request.scopes).toEqual(["telemetry:read", "dashboards:edit"]);
   });
 });
 
 test("rejects namespace-limited roles and requires ingest source for metric/log", () => {
-  const permissions = ["telemetry:read", "sources:manage", "alerts:manage"];
+  const permissions = ["telemetry:read", "sources:manage", "alerts:manage", "dashboards:edit"];
   expect(resourcesCoveredBy({ permissions, maybeNamespaces: Option.some(["prod"]), hasIngestSource: true })).toEqual([]);
   expect(resourcesCoveredBy({ permissions, maybeNamespaces: Option.none(), hasIngestSource: false })).toEqual([
     { provider: "observability", resourceType: "monitor" },
+    { provider: "observability", resourceType: "dashboard" },
   ]);
 });
 
@@ -341,5 +348,113 @@ describe("monitor validation and query_builder_draft", () => {
         raw_query_reducer: "identity",
       }),
     );
+  });
+});
+
+describe("dashboard encoding", () => {
+  test("maps panel types to Maple visualization and chart_id", () => {
+    expect(panelTypeToMaple("line")).toEqual({ visualization: "chart", maybeChartId: Option.some("query-builder-line") });
+    expect(panelTypeToMaple("bar")).toEqual({ visualization: "chart", maybeChartId: Option.some("query-builder-bar") });
+    expect(panelTypeToMaple("hbar")).toEqual({ visualization: "hbar", maybeChartId: Option.some("query-builder-hbar") });
+    expect(panelTypeToMaple("stat")).toEqual({ visualization: "stat", maybeChartId: Option.none() });
+    expect(panelTypeToMaple("table")).toEqual({ visualization: "table", maybeChartId: Option.none() });
+  });
+
+  test("encodes metric, promql, and static widgets to Maple v2 snake_case wire format", () => {
+    const metricWidget = encodeDashboardWidget("jive-sh", {
+      id: "w-io",
+      title: "Convex Database I/O Rate",
+      panelType: "line",
+      unit: "GB/h",
+      sectionId: "sec-convex",
+      tabId: "tab-usage",
+      layout: { x: 0, y: 0, w: 6, h: 6 },
+      query: {
+        kind: "metric",
+        metric: "jive.convex.database_io_gb.rate_per_hour",
+        aggregation: "max",
+        metricType: "gauge",
+        groupBy: ["deployment"],
+        filter: { environment: "prod" },
+      },
+    });
+    expect(metricWidget).toEqual(
+      Result.succeed({
+        id: "w-io",
+        visualization: "chart",
+        data_source: {
+          kind: "query",
+          result_shape: "timeseries",
+          queries: [
+            {
+              id: "q",
+              name: "A",
+              data_source: "metrics",
+              metric_name: "jive.convex.database_io_gb.rate_per_hour",
+              aggregation: "max",
+              where_clause: 'service.name = "jive-sh" AND attr.environment = "prod"',
+              metric_type: "gauge",
+              group_by: ["deployment"],
+            },
+          ],
+        },
+        display: { title: "Convex Database I/O Rate", chart_id: "query-builder-line", unit: "GB/h" },
+        layout: { x: 0, y: 0, w: 6, h: 6 },
+        section_id: "sec-convex",
+        tab_id: "tab-usage",
+      }),
+    );
+
+    const promqlWidget = encodeDashboardWidget("jive-sh", {
+      id: "w-prom",
+      title: "CI Step P95",
+      panelType: "bar",
+      layout: { x: 6, y: 0, w: 6, h: 6 },
+      query: { kind: "promql", query: "avg by (step, repo) (jive_ci_step_duration_ms)", legendFormat: "{{repo}} / {{step}}" },
+    });
+    expect(promqlWidget).toEqual(
+      Result.succeed({
+        id: "w-prom",
+        visualization: "chart",
+        data_source: {
+          kind: "promql",
+          query: "avg by (step, repo) (jive_ci_step_duration_ms)",
+          legend_format: "{{repo}} / {{step}}",
+        },
+        display: { title: "CI Step P95", chart_id: "query-builder-bar" },
+        layout: { x: 6, y: 0, w: 6, h: 6 },
+      }),
+    );
+
+    expect(
+      encodeDashboardVariable({
+        type: "metric",
+        name: "deployment",
+        label: "Deployment",
+        includeAll: true,
+        metricType: "gauge",
+        metricNames: ["jive.convex.database_io_gb.monthly_total"],
+        attributeKey: "deployment",
+      }),
+    ).toEqual({
+      name: "deployment",
+      label: "Deployment",
+      include_all: true,
+      type: "query",
+      source: {
+        kind: "metric",
+        metric_type: "gauge",
+        metric_names: ["jive.convex.database_io_gb.monthly_total"],
+        scope: "metric",
+        attribute_key: "deployment",
+      },
+    });
+
+    expect(encodeTimeRange({ type: "relative", value: "24h" })).toEqual({ type: "relative", value: "24h" });
+    expect(encodeTimeRange({ type: "absolute", startTime: 1_700_000_000_000, endTime: 1_700_003_600_000 })).toEqual({
+      type: "absolute",
+      start_time: "2023-11-14T22:13:20.000Z",
+      end_time: "2023-11-14T23:13:20.000Z",
+    });
   });
 });

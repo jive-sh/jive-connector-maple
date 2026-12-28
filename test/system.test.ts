@@ -31,7 +31,8 @@ const run = async <A, E>(effect: Effect.Effect<A, E>): Promise<unknown> => {
 const METRIC = { provider: "observability", resourceType: "metric" };
 const MONITOR = { provider: "observability", resourceType: "monitor" };
 const LOG = { provider: "observability", resourceType: "log" };
-const signIn = (blob: string, requested = [METRIC, MONITOR, LOG], defaultRegion: MapleRegion = "us") =>
+const DASHBOARD = { provider: "observability", resourceType: "dashboard" };
+const signIn = (blob: string, requested = [METRIC, MONITOR, LOG, DASHBOARD], defaultRegion: MapleRegion = "us") =>
   run(system(defaultRegion).exchange({ blob, requested }));
 
 const notCalled = async () => {
@@ -89,7 +90,7 @@ describe("the text a connection seals", () => {
         refreshable: false,
       },
       account: { id: "org_maple_1", name: "Acme Observability" },
-      covers: [METRIC, MONITOR, LOG],
+      covers: [METRIC, MONITOR, LOG, DASHBOARD],
     });
     expect(regions).toEqual(["eu"]);
   });
@@ -97,7 +98,7 @@ describe("the text a connection seals", () => {
   test("says that there is no source, where there is none", async () => {
     expect(await signIn('{"deviceCode":"dev"}', [MONITOR], "eu")).toMatchObject({
       credential: { blob: `{"region":"eu","apiKey":"${API_KEY}","sourceId":null,"sourceSecret":null}` },
-      covers: [MONITOR],
+      covers: [MONITOR, DASHBOARD],
     });
     expect(regions).toEqual(["eu"]);
   });

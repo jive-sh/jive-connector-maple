@@ -10,10 +10,12 @@
 
 import type * as connection from "../connection.js";
 import type * as connector from "../connector.js";
+import type * as dashboards from "../dashboards.js";
 import type * as deviceSignIn from "../deviceSignIn.js";
 import type * as logs from "../logs.js";
 import type * as maple_answers from "../maple/answers.js";
 import type * as maple_call from "../maple/call.js";
+import type * as maple_dashboards from "../maple/dashboards.js";
 import type * as maple_failure from "../maple/failure.js";
 import type * as maple_http_impl from "../maple/http/impl.js";
 import type * as maple_http_interface from "../maple/http/interface.js";
@@ -37,10 +39,12 @@ import { anyApi, componentsGeneric } from "convex/server";
 const fullApi: ApiFromModules<{
   connection: typeof connection;
   connector: typeof connector;
+  dashboards: typeof dashboards;
   deviceSignIn: typeof deviceSignIn;
   logs: typeof logs;
   "maple/answers": typeof maple_answers;
   "maple/call": typeof maple_call;
+  "maple/dashboards": typeof maple_dashboards;
   "maple/failure": typeof maple_failure;
   "maple/http/impl": typeof maple_http_impl;
   "maple/http/interface": typeof maple_http_interface;

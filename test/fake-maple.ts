@@ -44,12 +44,13 @@ export class FakeMaple {
     userId: "user_maple_1",
     roles: ["admin"],
     authMode: "cli",
-    permissions: ["telemetry:read", "sources:manage", "alerts:manage"],
+    permissions: ["telemetry:read", "sources:manage", "alerts:manage", "dashboards:edit"],
   };
   organization: Json = { id: "org_maple_1", name: "Acme Observability", slug: "acme-obs" };
   sources: ReadonlyArray<string> = [];
   metrics: ReadonlyArray<{ readonly name: string; readonly type: string; readonly service_name: string; readonly unit: string }> = [];
   rules = new Map<string, Json>();
+  dashboards = new Map<string, Json>();
   incidents: ReadonlyArray<Json> = [];
   checks: ReadonlyArray<Json> = [];
   silences = new Map<string, Json>();
@@ -157,6 +158,23 @@ export class FakeMaple {
         return page([...this.silences.values()].filter(({ status }) => Option.contains(Rec.get(query, "status"), status)));
       case "POST /v2/alerts/silences":
         return this.keep(this.silences, { object: "alert_silence", ...bodyOf(request), status: "active", id: this.newId("sil") });
+      case "GET /v2/dashboards":
+        return page([...this.dashboards.values()]);
+      case "POST /v2/dashboards": {
+        const body = bodyOf(request);
+        return this.keep(this.dashboards, {
+          object: "dashboard",
+          ...wire('{"description":null,"refresh_interval_seconds":null}'),
+          tags: [],
+          time_range: { type: "relative", value: "24h" },
+          sections: [],
+          variables: [],
+          widgets: [],
+          ...body,
+          id: this.newId("dash"),
+          version: 1,
+        });
+      }
       default:
         return this.answerOnOne(request);
     }
@@ -168,6 +186,32 @@ export class FakeMaple {
     const segments = path.split("/").slice(2).map(decodeURIComponent);
     const segment = (index: number): string => Option.getOrElse(Arr.get(segments, index), () => "");
     if (method === "DELETE" && segment(0) === "sources") return Response.json({ deleted: true });
+    if (segment(0) === "dashboards") {
+      return pipe(
+        Option.fromUndefinedOr(this.dashboards.get(segment(1))),
+        Option.match({
+          onNone: notFound,
+          onSome: (one) => {
+            if (method === "GET") return Response.json(one);
+            if (method === "DELETE") {
+              this.dashboards.delete(segment(1));
+              return Response.json({ id: segment(1), object: "dashboard", deleted: true });
+            }
+            if (method === "PATCH") {
+              const patch = bodyOf(request);
+              const currentVersion = typeof one["version"] === "number" ? one["version"] : 1;
+              const expected = patch["expected_version"];
+              if (typeof expected === "number" && expected !== currentVersion) {
+                return Response.json({ error: { code: "dashboard_concurrency_conflict" } }, { status: 409 });
+              }
+              const nextPatch = Object.fromEntries(Object.entries(patch).filter(([key]) => key !== "expected_version"));
+              return this.keep(this.dashboards, { ...one, ...nextPatch, version: currentVersion + 1 });
+            }
+            return notFound();
+          },
+        }),
+      );
+    }
     if (segment(0) !== "alerts") return notFound();
     if (method === "GET" && segment(1) === "rules" && segment(3) === "checks") return page(this.checks);
     const kept = segment(1) === "rules" ? this.rules : this.silences;

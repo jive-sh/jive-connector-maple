@@ -1,10 +1,10 @@
 # jive-connector-maple
 
-A public Jive connector for [Maple](https://maple.dev), implementing `jive-resource-provider-observability@0.2.0` on `jive-abstract-connector@0.14.0` as a Convex component for organization Convex servers.
+A public Jive connector for [Maple](https://maple.dev), implementing `jive-resource-provider-observability@0.3.0` on `jive-abstract-connector@0.14.0` as a Convex component for organization Convex servers.
 
 ## What it implements
 
-`jive-connector-maple` exposes the `observability` provider's three resource types behind `jive-abstract-connector`'s grant, reach, and credential-sealing gate:
+`jive-connector-maple` exposes the `observability` provider's four resource types behind `jive-abstract-connector`'s grant, reach, and credential-sealing gate:
 
 - **Metrics (`metrics` module / `observability.metric`):**
   - `list`, `get` via Maple `/v2/metrics`
@@ -21,6 +21,10 @@ A public Jive connector for [Maple](https://maple.dev), implementing `jive-resou
   - `ingest` via Maple OTLP/HTTP JSON (`POST /v1/logs` with canonical OTLP severity numbers `5/9/13/17/21`)
   - `query` via Maple `POST /v2/logs/search` with text search, minimum severity, limit, and cursor pagination
   - `create`, `update`, `remove` return `refused` because log streams are created implicitly on ingest
+- **Dashboards (`dashboards` module / `observability.dashboard`):**
+  - `create`, `get`, `list`, `update`, `remove` via Maple `/v2/dashboards` and `/v2/dashboards/:id`, namespace-scoped with `ns:<namespace>` tags
+  - Supports relative/absolute `timeRange`, `refreshIntervalSeconds`, collapsible/tabbed `sections`, metric/PromQL/custom `variables`, typed query-builder/PromQL/raw-SQL/markdown `widgets`, and optimistic concurrency via `expectedVersion`
+  - Returns the live dashboard web URL (`${appUrl}/dashboards/<id>`) on every read, create, and update
 
 ## Regional support (US & EU)
 
@@ -53,6 +57,7 @@ Set the component environment variable `MAPLE_REGION` to `"eu"` (or pass `inputs
 | `observability.metric` | `telemetry:read`, `sources:manage` |
 | `observability.monitor` | `telemetry:read`, `alerts:manage` |
 | `observability.log` | `telemetry:read`, `sources:manage` |
+| `observability.dashboard` | `telemetry:read`, `dashboards:edit` |
 
 ## Component environment variables
 

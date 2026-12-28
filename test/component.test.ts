@@ -14,6 +14,7 @@ const modules = {
   "/convex/metrics.ts": () => import("../src/component/metrics"),
   "/convex/monitors.ts": () => import("../src/component/monitors"),
   "/convex/logs.ts": () => import("../src/component/logs"),
+  "/convex/dashboards.ts": () => import("../src/component/dashboards"),
 };
 const ENVIRONMENT = ["CONNECTION_KEY", "MAPLE_REGION", "MAPLE_API_URL", "MAPLE_APP_URL", "MAPLE_INGEST_URL"] as const;
 const before = ENVIRONMENT.map((name) => ({ name, maybeValue: Option.fromUndefinedOr(process.env[name]) }));
@@ -21,12 +22,13 @@ const before = ENVIRONMENT.map((name) => ({ name, maybeValue: Option.fromUndefin
 const ORG = "acme-org";
 const OWNER = "user-1";
 const CALLER = { holder: "workflow:observability", organization: ORG };
-const [METRIC, MONITOR, LOG] = [
+const [METRIC, MONITOR, LOG, DASHBOARD] = [
   { provider: "observability", resourceType: "metric" },
   { provider: "observability", resourceType: "monitor" },
   { provider: "observability", resourceType: "log" },
+  { provider: "observability", resourceType: "dashboard" },
 ] as const;
-const ALL_RESOURCES = [METRIC, MONITOR, LOG];
+const ALL_RESOURCES = [METRIC, MONITOR, LOG, DASHBOARD];
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
@@ -87,6 +89,8 @@ const useConnection = async (requested: ReadonlyArray<Args> = ALL_RESOURCES) => 
       { resourceType: "monitor", instance: "*", permission: "write" },
       { resourceType: "log", instance: "*", permission: "read" },
       { resourceType: "log", instance: "*", permission: "ingest" },
+      { resourceType: "dashboard", instance: "*", permission: "read" },
+      { resourceType: "dashboard", instance: "*", permission: "write" },
     ].filter(({ resourceType }) => requested.some((one) => one["resourceType"] === resourceType)),
   );
   maple.seen = [];
@@ -110,7 +114,7 @@ afterAll(async () => {
 });
 
 describe("the connection", () => {
-  test("describes the observability provider: metric, monitor and log", async () => {
+  test("describes the observability provider: metric, monitor, log, and dashboard", async () => {
     const operations = Schema.Array(Schema.Struct({ name: Schema.String }));
     const providers = reader(
       Schema.Array(Schema.Struct({ provider: Schema.String, resourceTypes: Schema.Array(Schema.Struct({ name: Schema.String, operations })) })),
@@ -127,6 +131,7 @@ describe("the connection", () => {
           { name: "metric", operations: ["ingest", "ingestBatch", "query"] },
           { name: "monitor", operations: ["status", "mute", "unmute"] },
           { name: "log", operations: ["ingest", "query"] },
+          { name: "dashboard", operations: [] },
         ],
       },
     ]);
@@ -268,21 +273,28 @@ describe("a sign-in is refused, and what it made is undone,", () => {
     {
       name: "for a role that can't read",
       route: "GET /api/auth/session",
-      answer: session({ permissions: ["sources:manage", "alerts:manage"] }),
+      answer: session({ permissions: ["sources:manage", "alerts:manage", "dashboards:edit"] }),
       reason: LACKING,
       sources: 0,
     },
     {
       name: "for a role that can't manage sources",
       route: "GET /api/auth/session",
-      answer: session({ permissions: ["telemetry:read", "alerts:manage"] }),
+      answer: session({ permissions: ["telemetry:read", "alerts:manage", "dashboards:edit"] }),
       reason: LACKING,
       sources: 0,
     },
     {
       name: "for a role that can't manage alerts",
       route: "GET /api/auth/session",
-      answer: session({ permissions: ["telemetry:read", "sources:manage"] }),
+      answer: session({ permissions: ["telemetry:read", "sources:manage", "dashboards:edit"] }),
+      reason: LACKING,
+      sources: 0,
+    },
+    {
+      name: "for a role that can't edit dashboards",
+      route: "GET /api/auth/session",
+      answer: session({ permissions: ["telemetry:read", "sources:manage", "alerts:manage"] }),
       reason: LACKING,
       sources: 0,
     },
@@ -1412,5 +1424,118 @@ describe("logs", () => {
       status: "refused",
       reason: expect.stringContaining('searching Maple logs for "api-gateway": Maple answered HTTP 500'),
     });
+  });
+});
+
+describe("dashboards", () => {
+  beforeEach(() => useConnection());
+  const dashboardIn = (answer: unknown) =>
+    reader(
+      Schema.Struct({
+        status: Schema.Literal("ready"),
+        resource: Schema.Struct({ id: Schema.String, immutableId: Schema.String, version: Schema.Number, url: Schema.String }),
+      }),
+    )(answer).resource;
+
+  const SPEC = {
+    namespace: "prod",
+    name: "Jive Observability",
+    description: "Convex deployments, CI steps, and workflow timings",
+    tags: ["jive-observability"],
+    timeRange: { type: "relative", value: "24h" },
+    refreshIntervalSeconds: 60,
+    sections: [{ id: "sec-convex", title: "Convex Deployments", tabs: [{ id: "tab-io", title: "Database I/O" }] }],
+    variables: [
+      {
+        type: "metric",
+        name: "deployment",
+        label: "Deployment",
+        includeAll: true,
+        metricType: "gauge",
+        metricNames: ["jive.convex.database_io_gb.monthly_total"],
+        attributeKey: "deployment",
+      },
+    ],
+    widgets: [
+      {
+        id: "w-db-io",
+        title: "Database I/O Rate",
+        panelType: "line",
+        unit: "GB/h",
+        sectionId: "sec-convex",
+        tabId: "tab-io",
+        layout: { x: 0, y: 0, w: 6, h: 6 },
+        query: {
+          kind: "metric",
+          metric: "jive.convex.database_io_gb.rate_per_hour",
+          aggregation: "max",
+          metricType: "gauge",
+          groupBy: ["deployment"],
+        },
+      },
+    ],
+  };
+
+  test("are created, listed, read, updated with CAS version, and removed within their namespace", async () => {
+    const created = dashboardIn(await call("dashboards:create", { spec: SPEC }));
+    expect(created).toEqual({
+      id: "prod/dash_2",
+      immutableId: "dash_2",
+      version: 1,
+      url: `${APP}/dashboards/dash_2`,
+    });
+    expect(maple.bodies("POST", "/v2/dashboards")).toMatchObject([
+      {
+        name: "Jive Observability",
+        tags: ["ns:prod", "jive-observability"],
+        refresh_interval_seconds: 60,
+      },
+    ]);
+
+    expect(await call("dashboards:get", { id: created.id })).toMatchObject({
+      status: "found",
+      resource: { id: created.id, name: "Jive Observability", version: 1, url: `${APP}/dashboards/dash_2` },
+    });
+    expect(await call("dashboards:get", { id: "staging/dash_2" })).toEqual({ status: "missing" });
+    expect(await call("dashboards:list", { parent: { namespace: "prod" } })).toMatchObject({
+      status: "listed",
+      resources: [{ id: created.id, name: "Jive Observability" }],
+    });
+    expect(await call("dashboards:list", { parent: { namespace: "staging" } })).toEqual({ status: "listed", resources: [] });
+
+    const updated = dashboardIn(await call("dashboards:update", { id: created.id, changes: { name: "Jive Observability v2", expectedVersion: 1 } }));
+    expect(updated.version).toBe(2);
+    expect(await call("dashboards:update", { id: created.id, changes: { name: "Stale write", expectedVersion: 1 } })).toEqual({
+      status: "refused",
+      reason: "The Maple dashboard version changed concurrently; reload and retry.",
+    });
+
+    expect(await call("dashboards:remove", { id: created.id })).toEqual({ status: "removed" });
+    expect(await call("dashboards:get", { id: created.id })).toEqual({ status: "missing" });
+  });
+
+  test("refuse empty names or invalid widget queries before calling Maple", async () => {
+    expect(await call("dashboards:create", { spec: { ...SPEC, name: "   " } })).toEqual({
+      status: "refused",
+      reason: "Maple dashboard name must be non-empty.",
+    });
+    expect(
+      await call("dashboards:create", {
+        spec: {
+          ...SPEC,
+          widgets: [{ id: "w-bad", title: "Bad", panelType: "line", layout: { x: 0, y: 0, w: 6, h: 6 }, query: { kind: "promql", query: "  " } }],
+        },
+      }),
+    ).toEqual({
+      status: "refused",
+      reason: 'PromQL widget "w-bad" requires a non-empty query.',
+    });
+    expect(maple.seen).toEqual([]);
+  });
+
+  test("respect pinned immutableId grants", async () => {
+    const created = dashboardIn(await call("dashboards:create", { spec: SPEC }));
+    await allow([{ resourceType: "dashboard", instance: created.id, permission: "read", immutableId: "dash_other" }]);
+    expect(await call("dashboards:get", { id: created.id })).toEqual({ status: "missing" });
   });
 });

@@ -7,6 +7,7 @@ import type { MapleAddresses, MapleRegion } from "../../regions";
 import { REFUSALS, toSystemError, toSystemFailure, type MapleFailure } from "./failure";
 import { mapleHttpLayer } from "./http/impl";
 import type { MapleHttp, MapleToken } from "./http/interface";
+import * as dashboards from "./dashboards";
 import * as logs from "./logs";
 import * as metrics from "./metrics";
 import * as monitors from "./monitors";
@@ -91,6 +92,13 @@ export function mapleSystem(input: { readonly defaultRegion: () => MapleRegion; 
         get: call(logs.get),
         ingest: call(logs.ingest),
         query: call(logs.query),
+      },
+      dashboard: {
+        create: call(dashboards.create),
+        get: call(dashboards.get),
+        list: call(dashboards.list),
+        update: call(dashboards.update),
+        remove: call(dashboards.remove),
       },
     },
   };

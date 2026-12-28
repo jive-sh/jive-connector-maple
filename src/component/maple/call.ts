@@ -16,7 +16,10 @@ export type AnswerOf<Type extends keyof Resources, Name extends keyof Resources[
   FunctionOf<Type, Name> extends (input: never) => Effect.Effect<infer Answer, SystemError> ? Answer : never;
 
 /** The part of a call's id with that name, which every id of the observability contract that has it always holds. */
-export const partOf = (parts: Readonly<Record<string, string>>, name: "namespace" | "name" | "monitor" | "stream"): Effect.Effect<string, MapleFailure> =>
+export const partOf = (
+  parts: Readonly<Record<string, string>>,
+  name: "namespace" | "name" | "monitor" | "stream" | "dashboard",
+): Effect.Effect<string, MapleFailure> =>
   Option.match(Rec.get(parts, name), {
     onNone: () => Effect.fail(mapleFailed(`The id names no ${name}.`)),
     onSome: (part) => Effect.succeed(part),

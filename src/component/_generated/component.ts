@@ -315,6 +315,717 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
+    dashboards: {
+      create: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          spec: {
+            description?: string;
+            name: string;
+            namespace: string;
+            refreshIntervalSeconds?: number;
+            sections?: Array<{
+              collapsed?: boolean;
+              collapsible?: boolean;
+              id: string;
+              tabs: Array<{ id: string; title: string }>;
+              title: string;
+            }>;
+            tags?: Array<string>;
+            timeRange?:
+              | { type: "relative"; value: string }
+              | { endTime: number; startTime: number; type: "absolute" };
+            variables?: Array<
+              | {
+                  attributeKey: string;
+                  defaultValue?: string;
+                  includeAll?: boolean;
+                  label?: string;
+                  metricNames: Array<string>;
+                  metricType:
+                    "sum" | "gauge" | "histogram" | "exponential_histogram";
+                  name: string;
+                  type: "metric";
+                }
+              | {
+                  defaultValue?: string;
+                  includeAll?: boolean;
+                  label?: string;
+                  labelName: string;
+                  match?: string;
+                  name: string;
+                  type: "promql";
+                }
+              | {
+                  defaultValue?: string;
+                  includeAll?: boolean;
+                  label?: string;
+                  name: string;
+                  options: Array<{ label?: string; value: string }>;
+                  type: "custom";
+                }
+            >;
+            widgets: Array<{
+              description?: string;
+              id: string;
+              layout: { h: number; w: number; x: number; y: number };
+              panelType:
+                | "line"
+                | "bar"
+                | "hbar"
+                | "area"
+                | "stat"
+                | "gauge"
+                | "table"
+                | "list"
+                | "pie"
+                | "histogram"
+                | "heatmap"
+                | "markdown";
+              query:
+                | {
+                    aggregation:
+                      "avg" | "sum" | "min" | "max" | "count" | "p95" | "p99";
+                    filter?: Record<string, string>;
+                    groupBy?: Array<string>;
+                    kind: "metric";
+                    legend?: string;
+                    metric: string;
+                    metricType?:
+                      "sum" | "gauge" | "histogram" | "exponential_histogram";
+                    resultShape?: "timeseries" | "breakdown" | "list";
+                    spaceAggregation?: "sum" | "avg" | "min" | "max" | "count";
+                  }
+                | {
+                    filter?: Record<string, string>;
+                    groupBy?: Array<string>;
+                    kind: "log";
+                    resultShape?: "timeseries" | "breakdown" | "list";
+                    search: string;
+                    severity?: "debug" | "info" | "warn" | "error" | "fatal";
+                  }
+                | {
+                    kind: "promql";
+                    legendFormat?: string;
+                    minStepSeconds?: number;
+                    query: string;
+                  }
+                | { displayType?: string; expression: string; kind: "raw" }
+                | { kind: "static"; markdown: string };
+              sectionId?: string;
+              stacked?: boolean;
+              tabId?: string;
+              title: string;
+              unit?: string;
+            }>;
+          };
+        },
+        | {
+            resource: {
+              description: string | null;
+              id: string;
+              immutableId: string;
+              name: string;
+              namespace: string;
+              refreshIntervalSeconds: number | null;
+              sections: Array<{
+                collapsed?: boolean;
+                collapsible?: boolean;
+                id: string;
+                tabs: Array<{ id: string; title: string }>;
+                title: string;
+              }>;
+              tags: Array<string>;
+              timeRange:
+                | { type: "relative"; value: string }
+                | { endTime: number; startTime: number; type: "absolute" };
+              url: string | null;
+              variables: Array<
+                | {
+                    attributeKey: string;
+                    defaultValue?: string;
+                    includeAll?: boolean;
+                    label?: string;
+                    metricNames: Array<string>;
+                    metricType:
+                      "sum" | "gauge" | "histogram" | "exponential_histogram";
+                    name: string;
+                    type: "metric";
+                  }
+                | {
+                    defaultValue?: string;
+                    includeAll?: boolean;
+                    label?: string;
+                    labelName: string;
+                    match?: string;
+                    name: string;
+                    type: "promql";
+                  }
+                | {
+                    defaultValue?: string;
+                    includeAll?: boolean;
+                    label?: string;
+                    name: string;
+                    options: Array<{ label?: string; value: string }>;
+                    type: "custom";
+                  }
+              >;
+              version: number;
+              widgets: Array<{
+                description?: string;
+                id: string;
+                layout: { h: number; w: number; x: number; y: number };
+                panelType:
+                  | "line"
+                  | "bar"
+                  | "hbar"
+                  | "area"
+                  | "stat"
+                  | "gauge"
+                  | "table"
+                  | "list"
+                  | "pie"
+                  | "histogram"
+                  | "heatmap"
+                  | "markdown";
+                query:
+                  | {
+                      aggregation:
+                        "avg" | "sum" | "min" | "max" | "count" | "p95" | "p99";
+                      filter?: Record<string, string>;
+                      groupBy?: Array<string>;
+                      kind: "metric";
+                      legend?: string;
+                      metric: string;
+                      metricType?:
+                        "sum" | "gauge" | "histogram" | "exponential_histogram";
+                      resultShape?: "timeseries" | "breakdown" | "list";
+                      spaceAggregation?:
+                        "sum" | "avg" | "min" | "max" | "count";
+                    }
+                  | {
+                      filter?: Record<string, string>;
+                      groupBy?: Array<string>;
+                      kind: "log";
+                      resultShape?: "timeseries" | "breakdown" | "list";
+                      search: string;
+                      severity?: "debug" | "info" | "warn" | "error" | "fatal";
+                    }
+                  | {
+                      kind: "promql";
+                      legendFormat?: string;
+                      minStepSeconds?: number;
+                      query: string;
+                    }
+                  | { displayType?: string; expression: string; kind: "raw" }
+                  | { kind: "static"; markdown: string };
+                sectionId?: string;
+                stacked?: boolean;
+                tabId?: string;
+                title: string;
+                unit?: string;
+              }>;
+            };
+            status: "ready";
+          }
+        | { retryAfterSeconds: number; status: "inProgress" }
+        | { reason: string; status: "personNeeded"; url: string }
+        | {
+            passkeyId?: string;
+            reason: string;
+            rpId: string;
+            status: "passkeyApproval";
+            url: string;
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      get: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          id: string;
+        },
+        | {
+            resource: {
+              description: string | null;
+              id: string;
+              immutableId: string;
+              name: string;
+              namespace: string;
+              refreshIntervalSeconds: number | null;
+              sections: Array<{
+                collapsed?: boolean;
+                collapsible?: boolean;
+                id: string;
+                tabs: Array<{ id: string; title: string }>;
+                title: string;
+              }>;
+              tags: Array<string>;
+              timeRange:
+                | { type: "relative"; value: string }
+                | { endTime: number; startTime: number; type: "absolute" };
+              url: string | null;
+              variables: Array<
+                | {
+                    attributeKey: string;
+                    defaultValue?: string;
+                    includeAll?: boolean;
+                    label?: string;
+                    metricNames: Array<string>;
+                    metricType:
+                      "sum" | "gauge" | "histogram" | "exponential_histogram";
+                    name: string;
+                    type: "metric";
+                  }
+                | {
+                    defaultValue?: string;
+                    includeAll?: boolean;
+                    label?: string;
+                    labelName: string;
+                    match?: string;
+                    name: string;
+                    type: "promql";
+                  }
+                | {
+                    defaultValue?: string;
+                    includeAll?: boolean;
+                    label?: string;
+                    name: string;
+                    options: Array<{ label?: string; value: string }>;
+                    type: "custom";
+                  }
+              >;
+              version: number;
+              widgets: Array<{
+                description?: string;
+                id: string;
+                layout: { h: number; w: number; x: number; y: number };
+                panelType:
+                  | "line"
+                  | "bar"
+                  | "hbar"
+                  | "area"
+                  | "stat"
+                  | "gauge"
+                  | "table"
+                  | "list"
+                  | "pie"
+                  | "histogram"
+                  | "heatmap"
+                  | "markdown";
+                query:
+                  | {
+                      aggregation:
+                        "avg" | "sum" | "min" | "max" | "count" | "p95" | "p99";
+                      filter?: Record<string, string>;
+                      groupBy?: Array<string>;
+                      kind: "metric";
+                      legend?: string;
+                      metric: string;
+                      metricType?:
+                        "sum" | "gauge" | "histogram" | "exponential_histogram";
+                      resultShape?: "timeseries" | "breakdown" | "list";
+                      spaceAggregation?:
+                        "sum" | "avg" | "min" | "max" | "count";
+                    }
+                  | {
+                      filter?: Record<string, string>;
+                      groupBy?: Array<string>;
+                      kind: "log";
+                      resultShape?: "timeseries" | "breakdown" | "list";
+                      search: string;
+                      severity?: "debug" | "info" | "warn" | "error" | "fatal";
+                    }
+                  | {
+                      kind: "promql";
+                      legendFormat?: string;
+                      minStepSeconds?: number;
+                      query: string;
+                    }
+                  | { displayType?: string; expression: string; kind: "raw" }
+                  | { kind: "static"; markdown: string };
+                sectionId?: string;
+                stacked?: boolean;
+                tabId?: string;
+                title: string;
+                unit?: string;
+              }>;
+            };
+            status: "found";
+          }
+        | { status: "missing" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      list: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          parent: { namespace: string };
+        },
+        | {
+            resources: Array<{
+              description: string | null;
+              id: string;
+              immutableId: string;
+              name: string;
+              namespace: string;
+              refreshIntervalSeconds: number | null;
+              sections: Array<{
+                collapsed?: boolean;
+                collapsible?: boolean;
+                id: string;
+                tabs: Array<{ id: string; title: string }>;
+                title: string;
+              }>;
+              tags: Array<string>;
+              timeRange:
+                | { type: "relative"; value: string }
+                | { endTime: number; startTime: number; type: "absolute" };
+              url: string | null;
+              variables: Array<
+                | {
+                    attributeKey: string;
+                    defaultValue?: string;
+                    includeAll?: boolean;
+                    label?: string;
+                    metricNames: Array<string>;
+                    metricType:
+                      "sum" | "gauge" | "histogram" | "exponential_histogram";
+                    name: string;
+                    type: "metric";
+                  }
+                | {
+                    defaultValue?: string;
+                    includeAll?: boolean;
+                    label?: string;
+                    labelName: string;
+                    match?: string;
+                    name: string;
+                    type: "promql";
+                  }
+                | {
+                    defaultValue?: string;
+                    includeAll?: boolean;
+                    label?: string;
+                    name: string;
+                    options: Array<{ label?: string; value: string }>;
+                    type: "custom";
+                  }
+              >;
+              version: number;
+              widgets: Array<{
+                description?: string;
+                id: string;
+                layout: { h: number; w: number; x: number; y: number };
+                panelType:
+                  | "line"
+                  | "bar"
+                  | "hbar"
+                  | "area"
+                  | "stat"
+                  | "gauge"
+                  | "table"
+                  | "list"
+                  | "pie"
+                  | "histogram"
+                  | "heatmap"
+                  | "markdown";
+                query:
+                  | {
+                      aggregation:
+                        "avg" | "sum" | "min" | "max" | "count" | "p95" | "p99";
+                      filter?: Record<string, string>;
+                      groupBy?: Array<string>;
+                      kind: "metric";
+                      legend?: string;
+                      metric: string;
+                      metricType?:
+                        "sum" | "gauge" | "histogram" | "exponential_histogram";
+                      resultShape?: "timeseries" | "breakdown" | "list";
+                      spaceAggregation?:
+                        "sum" | "avg" | "min" | "max" | "count";
+                    }
+                  | {
+                      filter?: Record<string, string>;
+                      groupBy?: Array<string>;
+                      kind: "log";
+                      resultShape?: "timeseries" | "breakdown" | "list";
+                      search: string;
+                      severity?: "debug" | "info" | "warn" | "error" | "fatal";
+                    }
+                  | {
+                      kind: "promql";
+                      legendFormat?: string;
+                      minStepSeconds?: number;
+                      query: string;
+                    }
+                  | { displayType?: string; expression: string; kind: "raw" }
+                  | { kind: "static"; markdown: string };
+                sectionId?: string;
+                stacked?: boolean;
+                tabId?: string;
+                title: string;
+                unit?: string;
+              }>;
+            }>;
+            status: "listed";
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      remove: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          connection: string;
+          id: string;
+        },
+        | { status: "removed" }
+        | { status: "missing" }
+        | { reason: string; status: "personNeeded"; url: string }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      update: FunctionReference<
+        "action",
+        "internal",
+        {
+          caller: { holder: string; organization: string };
+          changes: {
+            description?: string | null;
+            expectedVersion?: number;
+            name?: string;
+            refreshIntervalSeconds?: number | null;
+            sections?: Array<{
+              collapsed?: boolean;
+              collapsible?: boolean;
+              id: string;
+              tabs: Array<{ id: string; title: string }>;
+              title: string;
+            }>;
+            tags?: Array<string>;
+            timeRange?:
+              | { type: "relative"; value: string }
+              | { endTime: number; startTime: number; type: "absolute" };
+            variables?: Array<
+              | {
+                  attributeKey: string;
+                  defaultValue?: string;
+                  includeAll?: boolean;
+                  label?: string;
+                  metricNames: Array<string>;
+                  metricType:
+                    "sum" | "gauge" | "histogram" | "exponential_histogram";
+                  name: string;
+                  type: "metric";
+                }
+              | {
+                  defaultValue?: string;
+                  includeAll?: boolean;
+                  label?: string;
+                  labelName: string;
+                  match?: string;
+                  name: string;
+                  type: "promql";
+                }
+              | {
+                  defaultValue?: string;
+                  includeAll?: boolean;
+                  label?: string;
+                  name: string;
+                  options: Array<{ label?: string; value: string }>;
+                  type: "custom";
+                }
+            >;
+            widgets?: Array<{
+              description?: string;
+              id: string;
+              layout: { h: number; w: number; x: number; y: number };
+              panelType:
+                | "line"
+                | "bar"
+                | "hbar"
+                | "area"
+                | "stat"
+                | "gauge"
+                | "table"
+                | "list"
+                | "pie"
+                | "histogram"
+                | "heatmap"
+                | "markdown";
+              query:
+                | {
+                    aggregation:
+                      "avg" | "sum" | "min" | "max" | "count" | "p95" | "p99";
+                    filter?: Record<string, string>;
+                    groupBy?: Array<string>;
+                    kind: "metric";
+                    legend?: string;
+                    metric: string;
+                    metricType?:
+                      "sum" | "gauge" | "histogram" | "exponential_histogram";
+                    resultShape?: "timeseries" | "breakdown" | "list";
+                    spaceAggregation?: "sum" | "avg" | "min" | "max" | "count";
+                  }
+                | {
+                    filter?: Record<string, string>;
+                    groupBy?: Array<string>;
+                    kind: "log";
+                    resultShape?: "timeseries" | "breakdown" | "list";
+                    search: string;
+                    severity?: "debug" | "info" | "warn" | "error" | "fatal";
+                  }
+                | {
+                    kind: "promql";
+                    legendFormat?: string;
+                    minStepSeconds?: number;
+                    query: string;
+                  }
+                | { displayType?: string; expression: string; kind: "raw" }
+                | { kind: "static"; markdown: string };
+              sectionId?: string;
+              stacked?: boolean;
+              tabId?: string;
+              title: string;
+              unit?: string;
+            }>;
+          };
+          connection: string;
+          id: string;
+        },
+        | {
+            resource: {
+              description: string | null;
+              id: string;
+              immutableId: string;
+              name: string;
+              namespace: string;
+              refreshIntervalSeconds: number | null;
+              sections: Array<{
+                collapsed?: boolean;
+                collapsible?: boolean;
+                id: string;
+                tabs: Array<{ id: string; title: string }>;
+                title: string;
+              }>;
+              tags: Array<string>;
+              timeRange:
+                | { type: "relative"; value: string }
+                | { endTime: number; startTime: number; type: "absolute" };
+              url: string | null;
+              variables: Array<
+                | {
+                    attributeKey: string;
+                    defaultValue?: string;
+                    includeAll?: boolean;
+                    label?: string;
+                    metricNames: Array<string>;
+                    metricType:
+                      "sum" | "gauge" | "histogram" | "exponential_histogram";
+                    name: string;
+                    type: "metric";
+                  }
+                | {
+                    defaultValue?: string;
+                    includeAll?: boolean;
+                    label?: string;
+                    labelName: string;
+                    match?: string;
+                    name: string;
+                    type: "promql";
+                  }
+                | {
+                    defaultValue?: string;
+                    includeAll?: boolean;
+                    label?: string;
+                    name: string;
+                    options: Array<{ label?: string; value: string }>;
+                    type: "custom";
+                  }
+              >;
+              version: number;
+              widgets: Array<{
+                description?: string;
+                id: string;
+                layout: { h: number; w: number; x: number; y: number };
+                panelType:
+                  | "line"
+                  | "bar"
+                  | "hbar"
+                  | "area"
+                  | "stat"
+                  | "gauge"
+                  | "table"
+                  | "list"
+                  | "pie"
+                  | "histogram"
+                  | "heatmap"
+                  | "markdown";
+                query:
+                  | {
+                      aggregation:
+                        "avg" | "sum" | "min" | "max" | "count" | "p95" | "p99";
+                      filter?: Record<string, string>;
+                      groupBy?: Array<string>;
+                      kind: "metric";
+                      legend?: string;
+                      metric: string;
+                      metricType?:
+                        "sum" | "gauge" | "histogram" | "exponential_histogram";
+                      resultShape?: "timeseries" | "breakdown" | "list";
+                      spaceAggregation?:
+                        "sum" | "avg" | "min" | "max" | "count";
+                    }
+                  | {
+                      filter?: Record<string, string>;
+                      groupBy?: Array<string>;
+                      kind: "log";
+                      resultShape?: "timeseries" | "breakdown" | "list";
+                      search: string;
+                      severity?: "debug" | "info" | "warn" | "error" | "fatal";
+                    }
+                  | {
+                      kind: "promql";
+                      legendFormat?: string;
+                      minStepSeconds?: number;
+                      query: string;
+                    }
+                  | { displayType?: string; expression: string; kind: "raw" }
+                  | { kind: "static"; markdown: string };
+                sectionId?: string;
+                stacked?: boolean;
+                tabId?: string;
+                title: string;
+                unit?: string;
+              }>;
+            };
+            status: "ready";
+          }
+        | { retryAfterSeconds: number; status: "inProgress" }
+        | { reason: string; status: "personNeeded"; url: string }
+        | {
+            passkeyId?: string;
+            reason: string;
+            rpId: string;
+            status: "passkeyApproval";
+            url: string;
+          }
+        | { reason: string; status: "refused" }
+        | { status: "missing" },
+        Name
+      >;
+    };
     deviceSignIn: {
       poll: FunctionReference<
         "action",

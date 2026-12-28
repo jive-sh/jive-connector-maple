@@ -6,22 +6,24 @@ export interface RequestedResource {
   readonly resourceType: string;
 }
 
-export type MapleResourceKey = "observability/metric" | "observability/monitor" | "observability/log";
+export type MapleResourceKey = "observability/metric" | "observability/monitor" | "observability/log" | "observability/dashboard";
 
 /** Maple session permissions required for each observability resource type. */
 export const PERMISSIONS_BY_RESOURCE: Readonly<Record<MapleResourceKey, ReadonlyArray<string>>> = {
   "observability/metric": ["telemetry:read", "sources:manage"],
   "observability/monitor": ["telemetry:read", "alerts:manage"],
   "observability/log": ["telemetry:read", "sources:manage"],
+  "observability/dashboard": ["telemetry:read", "dashboards:edit"],
 };
 
 const ABILITIES: Readonly<Record<MapleResourceKey, string>> = {
   "observability/metric": "read metrics and create one private Maple OTLP source to ingest metrics",
   "observability/monitor": "read, create, update, delete, mute, and unmute alert rules",
   "observability/log": "read log streams and create one private Maple OTLP source to ingest logs",
+  "observability/dashboard": "read, create, update, and delete saved dashboards",
 };
 
-const ORDER: ReadonlyArray<MapleResourceKey> = ["observability/metric", "observability/monitor", "observability/log"];
+const ORDER: ReadonlyArray<MapleResourceKey> = ["observability/metric", "observability/monitor", "observability/log", "observability/dashboard"];
 
 /** The resource types a legacy connection stored without an explicit requested list serves. */
 export const LEGACY_RESOURCES: ReadonlyArray<RequestedResource> = [
