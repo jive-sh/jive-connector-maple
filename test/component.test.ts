@@ -333,7 +333,7 @@ describe("the device sign-in", () => {
   /** Polls once, as if the time to wait had passed. */
   const poll = async (requestId: string, uses: ReadonlyArray<Args> = [{ organization: ORG, reach: ["*"] }]) => {
     await t.run(async ({ db }) => {
-      for (const row of await db.query("deviceSignIns").collect())
+      for (const row of await db.query("deviceSignIns").withIndex("by_creation_time").take(256))
         if (row.state.status === "waiting") await db.patch(row._id, { state: { ...row.state, pollAt: 0 } });
     });
     return await run("deviceSignIn:poll", { owner: OWNER, organization: ORG, requestId, uses: [...uses] });
