@@ -46,13 +46,16 @@ export function buildPromqlQuery(input: {
 }): Result.Result<string, string> {
   const promName = toPromqlMetricName(input.name);
   const escapedNamespace = escapePromqlString(input.namespace);
-  // Maple sets `job` to `<service.namespace>/<service.name>` when service.namespace is present,
-  // or `<service.name>` otherwise. Both match strictly for this namespace (alphanumeric + _ / -).
-  const matchers: Array<string> = [`job=~"${escapedNamespace}(/${escapedNamespace})?"`];
+  // Maple exposes `service_name` as a matcher-only alias for ServiceName / service.name,
+  // avoiding collisions with datapoint attributes named `job` (for example CI job="build").
+  const matchers: Array<string> = [`service_name="${escapedNamespace}"`];
 
   for (const [key, value] of Object.entries(input.filter)) {
     const label = toPromqlLabelName(key);
     if (Result.isFailure(label)) return label;
+    if (label.success === "service_name") {
+      return Result.fail(`Filter key "${key}" is reserved for namespace scoping.`);
+    }
     matchers.push(`${label.success}="${escapePromqlString(value)}"`);
   }
 
@@ -65,19 +68,52 @@ export function buildPromqlQuery(input: {
 
   const matcherList = matchers.join(", ");
   const byClause = groupLabels.length > 0 ? ` by (${groupLabels.join(", ")})` : "";
+  const window = `${Math.max(1, Math.round(input.stepSeconds))}s`;
   const isHistogram = input.metricType === "histogram" || input.metricType === "exponential_histogram";
 
-  if (input.aggregation === "p95" || input.aggregation === "p99") {
-    const quantile = input.aggregation === "p95" ? "0.95" : "0.99";
-    if (isHistogram) {
-      const rateWindow = `${Math.max(1, Math.round(input.stepSeconds))}s`;
-      const histBy = [...groupLabels, "le"].join(", ");
-      return Result.succeed(`histogram_quantile(${quantile}, sum by (${histBy}) (rate(${promName}_bucket{${matcherList}}[${rateWindow}])))`);
+  if (isHistogram) {
+    switch (input.aggregation) {
+      case "p95":
+      case "p99": {
+        const quantile = input.aggregation === "p95" ? "0.95" : "0.99";
+        const histBy = (groupLabels.includes("le") ? groupLabels : [...groupLabels, "le"]).join(", ");
+        return Result.succeed(`histogram_quantile(${quantile}, sum by (${histBy}) (rate(${promName}_bucket{${matcherList}}[${window}])))`);
+      }
+      case "sum":
+        return Result.succeed(`sum${byClause}(sum_over_time(${promName}_sum{${matcherList}}[${window}]))`);
+      case "count":
+        return Result.succeed(`sum${byClause}(sum_over_time(${promName}_count{${matcherList}}[${window}]))`);
+      case "avg":
+        return Result.succeed(
+          `sum${byClause}(sum_over_time(${promName}_sum{${matcherList}}[${window}])) / sum${byClause}(sum_over_time(${promName}_count{${matcherList}}[${window}]))`,
+        );
+      case "min":
+      case "max":
+        return Result.fail(
+          `Aggregation "${input.aggregation}" is not supported for histogram metric "${input.name}" in PromQL queries; Maple histograms only expose _bucket, _count, and _sum series.`,
+        );
     }
-    return Result.succeed(`quantile${byClause}(${quantile}, ${promName}{${matcherList}})`);
   }
 
-  return Result.succeed(`${input.aggregation}${byClause}(${promName}{${matcherList}})`);
+  switch (input.aggregation) {
+    case "sum":
+      return Result.succeed(`sum${byClause}(sum_over_time(${promName}{${matcherList}}[${window}]))`);
+    case "count":
+      return Result.succeed(`sum${byClause}(count_over_time(${promName}{${matcherList}}[${window}]))`);
+    case "avg":
+      return Result.succeed(
+        `sum${byClause}(sum_over_time(${promName}{${matcherList}}[${window}])) / sum${byClause}(count_over_time(${promName}{${matcherList}}[${window}]))`,
+      );
+    case "min":
+      return Result.succeed(`min${byClause}(min_over_time(${promName}{${matcherList}}[${window}]))`);
+    case "max":
+      return Result.succeed(`max${byClause}(max_over_time(${promName}{${matcherList}}[${window}]))`);
+    case "p95":
+    case "p99": {
+      const quantile = input.aggregation === "p95" ? "0.95" : "0.99";
+      return Result.succeed(`quantile${byClause}(${quantile}, quantile_over_time(${quantile}, ${promName}{${matcherList}}[${window}]))`);
+    }
+  }
 }
 
 const PrometheusMatrixSuccess = Schema.Struct({

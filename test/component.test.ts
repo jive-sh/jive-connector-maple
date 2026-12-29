@@ -787,15 +787,97 @@ describe("metrics", () => {
     expect(await ask({ groupBy: ["http.method", "status.code"] })).toEqual({ status: "queried", series });
     expect(await ask({ to: from + 1000, filter: { a: "b" } })).toMatchObject({ status: "queried" });
     expect(maple.bodies("POST", "/v2/metrics/prometheus/api/v1/query_range")).toEqual([
-      { query: 'sum(http_requests{job=~"prod(/prod)?", http_route="/pay\\"x"})', start: String(from / 1000), end: String(to / 1000), step: "60" },
-      { query: 'sum by (http_method, status_code)(http_requests{job=~"prod(/prod)?"})', start: String(from / 1000), end: String(to / 1000), step: "60" },
-      { query: 'sum(http_requests{job=~"prod(/prod)?", a="b"})', start: String(from / 1000), end: String(from / 1000 + 1), step: "15" },
+      {
+        query: 'sum(sum_over_time(http_requests{service_name="prod", http_route="/pay\\"x"}[60s]))',
+        start: String(from / 1000),
+        end: String(to / 1000),
+        step: "60",
+      },
+      {
+        query: 'sum by (http_method, status_code)(sum_over_time(http_requests{service_name="prod"}[60s]))',
+        start: String(from / 1000),
+        end: String(to / 1000),
+        step: "60",
+      },
+      {
+        query: 'sum(sum_over_time(http_requests{service_name="prod", a="b"}[15s]))',
+        start: String(from / 1000),
+        end: String(from / 1000 + 1),
+        step: "15",
+      },
     ]);
     expect(maple.sent("POST", "/v2/metrics/timeseries")).toEqual([]);
   });
 
-  test("are not queried by a label PromQL can't hold", async () => {
+  test("query histogram metrics through PromQL using _sum, _count, _bucket and service_name scoping", async () => {
+    maple.metrics = CATALOG;
+    maple.answers.set(
+      "POST /v2/metrics/prometheus/api/v1/query_range",
+      answering({
+        status: "success",
+        data: {
+          resultType: "matrix",
+          result: [{ metric: { repository: "jive", job: "build" }, values: [[1752580800, "12.5"]] }],
+        },
+      }),
+    );
+    const histogramAsk = (changes: Args) =>
+      ask({ id: "prod/http.requests.slow", filter: { job: "build" }, groupBy: ["repository", "job"], stepSeconds: 1440, ...changes });
+    expect(await histogramAsk({ aggregation: "avg" })).toEqual({
+      status: "queried",
+      series: [{ attributes: { repository: "jive", job: "build" }, points: [{ timestamp: 1752580800000, value: 12.5 }] }],
+    });
+    expect(await histogramAsk({ aggregation: "sum" })).toMatchObject({ status: "queried" });
+    expect(await histogramAsk({ aggregation: "count" })).toMatchObject({ status: "queried" });
+    expect(await histogramAsk({ aggregation: "p95" })).toMatchObject({ status: "queried" });
+    expect(maple.bodies("POST", "/v2/metrics/prometheus/api/v1/query_range")).toEqual([
+      {
+        query:
+          'sum by (repository, job)(sum_over_time(http_requests_slow_sum{service_name="prod", job="build"}[1440s])) / sum by (repository, job)(sum_over_time(http_requests_slow_count{service_name="prod", job="build"}[1440s]))',
+        start: String(from / 1000),
+        end: String(to / 1000),
+        step: "1440",
+      },
+      {
+        query: 'sum by (repository, job)(sum_over_time(http_requests_slow_sum{service_name="prod", job="build"}[1440s]))',
+        start: String(from / 1000),
+        end: String(to / 1000),
+        step: "1440",
+      },
+      {
+        query: 'sum by (repository, job)(sum_over_time(http_requests_slow_count{service_name="prod", job="build"}[1440s]))',
+        start: String(from / 1000),
+        end: String(to / 1000),
+        step: "1440",
+      },
+      {
+        query: 'histogram_quantile(0.95, sum by (repository, job, le) (rate(http_requests_slow_bucket{service_name="prod", job="build"}[1440s])))',
+        start: String(from / 1000),
+        end: String(to / 1000),
+        step: "1440",
+      },
+    ]);
+  });
+
+  test("are not queried by a label PromQL can't hold, a reserved service_name filter, or min/max on histograms", async () => {
+    maple.metrics = CATALOG;
     expect(await ask({ filter: { 'env"} or 1==1 #': "x" } })).toMatchObject({ status: "refused", reason: expect.stringContaining("Invalid metric label key") });
+    expect(await ask({ filter: { service_name: "staging" } })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('Filter key "service_name" is reserved for namespace scoping.'),
+    });
+    expect(await ask({ filter: { "service.name": "staging" } })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('Filter key "service.name" is reserved for namespace scoping.'),
+    });
+    expect(await ask({ id: "prod/http.requests.slow", aggregation: "min", filter: { job: "build" } })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('Aggregation "min" is not supported for histogram metric "http.requests.slow"'),
+    });
+    expect(await ask({ id: "prod/http.sizes", aggregation: "max", groupBy: ["repository", "job"] })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('Aggregation "max" is not supported for histogram metric "http.sizes"'),
+    });
     expect(maple.sent("POST", "/v2/metrics/prometheus/api/v1/query_range")).toEqual([]);
   });
 

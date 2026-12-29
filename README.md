@@ -9,7 +9,7 @@ A public Jive connector for [Maple](https://maple.dev), implementing `jive-resou
 - **Metrics (`metrics` module / `observability.metric`):**
   - `list`, `get` via Maple `/v2/metrics`
   - `ingest`, `ingestBatch` via Maple OTLP/HTTP JSON (`POST /v1/metrics` authenticated with the connection's sealed managed source token)
-  - `query` via Maple `POST /v2/metrics/timeseries` (single-metric queries with optional single attribute grouping) and `POST /v2/metrics/prometheus/api/v1/query_range` (multi-label filtering or multi-key grouping with escaped PromQL)
+  - `query` via Maple `POST /v2/metrics/timeseries` (single-metric queries with optional single attribute grouping) and `POST /v2/metrics/prometheus/api/v1/query_range` (filtered or multi-key grouped queries scoped by `service_name`, aggregated over the step window with `*_over_time`, and using `_bucket`/`_count`/`_sum` for histograms; `service_name`/`service.name` filter keys are reserved for namespace scoping and `min`/`max` are unsupported on PromQL histogram queries)
   - `create`, `update`, `remove` return `refused` because metrics are created implicitly on ingest
 - **Monitors (`monitors` module / `observability.monitor`):**
   - `create`, `get`, `list`, `update`, `remove` via Maple `/v2/alerts/rules`, namespace-scoped with `ns:<namespace>` tags (max 32 characters total) and `@maple/query-model`-conformant `query_builder_draft` (for `metric` and `log` monitors) or `raw_query_sql` (for `raw` monitors)

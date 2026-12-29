@@ -226,16 +226,237 @@ describe("PromQL builder and escaping", () => {
     });
     expect(built).toEqual(
       Result.succeed(
-        'histogram_quantile(0.95, sum by (http_method, status_code, le) (rate(http_server_duration_bucket{job=~"prod(/prod)?", http_route="/api/\\"quoted\\"\\\\path"}[60s])))',
+        'histogram_quantile(0.95, sum by (http_method, status_code, le) (rate(http_server_duration_bucket{service_name="prod", http_route="/api/\\"quoted\\"\\\\path"}[60s])))',
       ),
     );
   });
 
-  test("groups by a label once, and refuses one PromQL can't hold", () => {
+  test("scopes by service_name so datapoint job labels filter and group without colliding", () => {
+    const built = buildPromqlQuery({
+      namespace: "jive-sh",
+      name: "ci.step.duration",
+      metricType: "histogram",
+      aggregation: "avg",
+      filter: { job: "build" },
+      groupBy: ["repository", "job"],
+      stepSeconds: 1440,
+    });
+    expect(built).toEqual(
+      Result.succeed(
+        'sum by (repository, job)(sum_over_time(ci_step_duration_sum{service_name="jive-sh", job="build"}[1440s])) / sum by (repository, job)(sum_over_time(ci_step_duration_count{service_name="jive-sh", job="build"}[1440s]))',
+      ),
+    );
+  });
+
+  test.each([{ key: "service_name" }, { key: "service.name" }, { key: "service-name" }])("rejects reserved namespace filter key $key", ({ key }) => {
+    const built = buildPromqlQuery({
+      namespace: "prod",
+      name: "http.requests",
+      metricType: "sum",
+      aggregation: "sum",
+      filter: { [key]: "other" },
+      groupBy: [],
+      stepSeconds: 60,
+    });
+    expect(built).toEqual(Result.fail(`Filter key "${key}" is reserved for namespace scoping.`));
+  });
+
+  test.each([
+    {
+      metricType: "sum" as const,
+      aggregation: "sum" as const,
+      expected: 'sum by (repo, job)(sum_over_time(ci_runs{service_name="prod", job="build"}[1440s]))',
+    },
+    {
+      metricType: "sum" as const,
+      aggregation: "count" as const,
+      expected: 'sum by (repo, job)(count_over_time(ci_runs{service_name="prod", job="build"}[1440s]))',
+    },
+    {
+      metricType: "sum" as const,
+      aggregation: "avg" as const,
+      expected:
+        'sum by (repo, job)(sum_over_time(ci_runs{service_name="prod", job="build"}[1440s])) / sum by (repo, job)(count_over_time(ci_runs{service_name="prod", job="build"}[1440s]))',
+    },
+    {
+      metricType: "sum" as const,
+      aggregation: "min" as const,
+      expected: 'min by (repo, job)(min_over_time(ci_runs{service_name="prod", job="build"}[1440s]))',
+    },
+    {
+      metricType: "sum" as const,
+      aggregation: "max" as const,
+      expected: 'max by (repo, job)(max_over_time(ci_runs{service_name="prod", job="build"}[1440s]))',
+    },
+    {
+      metricType: "sum" as const,
+      aggregation: "p95" as const,
+      expected: 'quantile by (repo, job)(0.95, quantile_over_time(0.95, ci_runs{service_name="prod", job="build"}[1440s]))',
+    },
+    {
+      metricType: "sum" as const,
+      aggregation: "p99" as const,
+      expected: 'quantile by (repo, job)(0.99, quantile_over_time(0.99, ci_runs{service_name="prod", job="build"}[1440s]))',
+    },
+    {
+      metricType: "gauge" as const,
+      aggregation: "sum" as const,
+      expected: 'sum by (repo, job)(sum_over_time(ci_runs{service_name="prod", job="build"}[1440s]))',
+    },
+    {
+      metricType: "gauge" as const,
+      aggregation: "count" as const,
+      expected: 'sum by (repo, job)(count_over_time(ci_runs{service_name="prod", job="build"}[1440s]))',
+    },
+    {
+      metricType: "gauge" as const,
+      aggregation: "avg" as const,
+      expected:
+        'sum by (repo, job)(sum_over_time(ci_runs{service_name="prod", job="build"}[1440s])) / sum by (repo, job)(count_over_time(ci_runs{service_name="prod", job="build"}[1440s]))',
+    },
+    {
+      metricType: "gauge" as const,
+      aggregation: "min" as const,
+      expected: 'min by (repo, job)(min_over_time(ci_runs{service_name="prod", job="build"}[1440s]))',
+    },
+    {
+      metricType: "gauge" as const,
+      aggregation: "max" as const,
+      expected: 'max by (repo, job)(max_over_time(ci_runs{service_name="prod", job="build"}[1440s]))',
+    },
+    {
+      metricType: "gauge" as const,
+      aggregation: "p95" as const,
+      expected: 'quantile by (repo, job)(0.95, quantile_over_time(0.95, ci_runs{service_name="prod", job="build"}[1440s]))',
+    },
+    {
+      metricType: "gauge" as const,
+      aggregation: "p99" as const,
+      expected: 'quantile by (repo, job)(0.99, quantile_over_time(0.99, ci_runs{service_name="prod", job="build"}[1440s]))',
+    },
+  ])("wraps $metricType $aggregation in *_over_time over stepSeconds", ({ metricType, aggregation, expected }) => {
+    expect(
+      buildPromqlQuery({
+        namespace: "prod",
+        name: "ci.runs",
+        metricType,
+        aggregation,
+        filter: { job: "build" },
+        groupBy: ["repo", "job"],
+        stepSeconds: 1440,
+      }),
+    ).toEqual(Result.succeed(expected));
+  });
+
+  test.each([
+    {
+      metricType: "histogram" as const,
+      aggregation: "sum" as const,
+      expected: 'sum(sum_over_time(ci_step_duration_sum{service_name="prod", job="deploy"}[300s]))',
+    },
+    {
+      metricType: "histogram" as const,
+      aggregation: "count" as const,
+      expected: 'sum(sum_over_time(ci_step_duration_count{service_name="prod", job="deploy"}[300s]))',
+    },
+    {
+      metricType: "histogram" as const,
+      aggregation: "avg" as const,
+      expected:
+        'sum(sum_over_time(ci_step_duration_sum{service_name="prod", job="deploy"}[300s])) / sum(sum_over_time(ci_step_duration_count{service_name="prod", job="deploy"}[300s]))',
+    },
+    {
+      metricType: "histogram" as const,
+      aggregation: "p95" as const,
+      expected: 'histogram_quantile(0.95, sum by (le) (rate(ci_step_duration_bucket{service_name="prod", job="deploy"}[300s])))',
+    },
+    {
+      metricType: "histogram" as const,
+      aggregation: "p99" as const,
+      expected: 'histogram_quantile(0.99, sum by (le) (rate(ci_step_duration_bucket{service_name="prod", job="deploy"}[300s])))',
+    },
+    {
+      metricType: "exponential_histogram" as const,
+      aggregation: "sum" as const,
+      expected: 'sum(sum_over_time(ci_step_duration_sum{service_name="prod", job="deploy"}[300s]))',
+    },
+    {
+      metricType: "exponential_histogram" as const,
+      aggregation: "count" as const,
+      expected: 'sum(sum_over_time(ci_step_duration_count{service_name="prod", job="deploy"}[300s]))',
+    },
+    {
+      metricType: "exponential_histogram" as const,
+      aggregation: "avg" as const,
+      expected:
+        'sum(sum_over_time(ci_step_duration_sum{service_name="prod", job="deploy"}[300s])) / sum(sum_over_time(ci_step_duration_count{service_name="prod", job="deploy"}[300s]))',
+    },
+    {
+      metricType: "exponential_histogram" as const,
+      aggregation: "p95" as const,
+      expected: 'histogram_quantile(0.95, sum by (le) (rate(ci_step_duration_bucket{service_name="prod", job="deploy"}[300s])))',
+    },
+    {
+      metricType: "exponential_histogram" as const,
+      aggregation: "p99" as const,
+      expected: 'histogram_quantile(0.99, sum by (le) (rate(ci_step_duration_bucket{service_name="prod", job="deploy"}[300s])))',
+    },
+  ])("uses histogram suffixes for $metricType $aggregation", ({ metricType, aggregation, expected }) => {
+    expect(
+      buildPromqlQuery({
+        namespace: "prod",
+        name: "ci.step.duration",
+        metricType,
+        aggregation,
+        filter: { job: "deploy" },
+        groupBy: [],
+        stepSeconds: 300,
+      }),
+    ).toEqual(Result.succeed(expected));
+  });
+
+  test.each([
+    { metricType: "histogram" as const, aggregation: "min" as const },
+    { metricType: "histogram" as const, aggregation: "max" as const },
+    { metricType: "exponential_histogram" as const, aggregation: "min" as const },
+    { metricType: "exponential_histogram" as const, aggregation: "max" as const },
+  ])("rejects unsupported $aggregation aggregation on $metricType", ({ metricType, aggregation }) => {
+    expect(
+      buildPromqlQuery({
+        namespace: "prod",
+        name: "ci.step.duration",
+        metricType,
+        aggregation,
+        filter: { job: "build" },
+        groupBy: [],
+        stepSeconds: 60,
+      }),
+    ).toEqual(
+      Result.fail(
+        `Aggregation "${aggregation}" is not supported for histogram metric "ci.step.duration" in PromQL queries; Maple histograms only expose _bucket, _count, and _sum series.`,
+      ),
+    );
+  });
+
+  test("groups by a label once, clamps sub-second step windows, and refuses keys PromQL can't hold", () => {
     const input = { namespace: "prod", name: "9.lives", metricType: "gauge" as const, aggregation: "p99" as const, filter: {}, stepSeconds: 60 };
     expect(buildPromqlQuery({ ...input, groupBy: ["http.method", "http-method"] })).toEqual(
-      Result.succeed('quantile by (http_method)(0.99, _9_lives{job=~"prod(/prod)?"})'),
+      Result.succeed('quantile by (http_method)(0.99, quantile_over_time(0.99, _9_lives{service_name="prod"}[60s]))'),
     );
+    expect(buildPromqlQuery({ ...input, aggregation: "sum", groupBy: [], stepSeconds: 0.4 })).toEqual(
+      Result.succeed('sum(sum_over_time(_9_lives{service_name="prod"}[1s]))'),
+    );
+    expect(
+      buildPromqlQuery({
+        namespace: "prod",
+        name: "http.latency",
+        metricType: "histogram",
+        aggregation: "p95",
+        filter: {},
+        groupBy: ["route", "le"],
+        stepSeconds: 60,
+      }),
+    ).toEqual(Result.succeed('histogram_quantile(0.95, sum by (route, le) (rate(http_latency_bucket{service_name="prod"}[60s])))'));
     expect(buildPromqlQuery({ ...input, groupBy: ["a}"] })).toEqual(Result.fail('Invalid metric label key "a}"'));
     expect(Result.isSuccess(toPromqlLabelName("a".repeat(128)))).toBe(true);
     expect(Result.isFailure(toPromqlLabelName("a".repeat(129)))).toBe(true);
