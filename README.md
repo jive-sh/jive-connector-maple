@@ -1,6 +1,6 @@
 # jive-connector-maple
 
-A public Jive connector for [Maple](https://maple.dev), implementing `jive-resource-provider-observability@0.3.0` on `jive-abstract-connector@0.23.0` as a Convex component for organization Convex servers.
+A public Jive connector for [Maple](https://maple.dev), implementing `jive-resource-provider-observability@0.3.0` on `jive-abstract-connector@0.25.0` as a Convex component for organization Convex servers.
 
 ## What it implements
 
@@ -70,7 +70,7 @@ Set the component environment variable `MAPLE_REGION` to `"eu"` (or pass `inputs
 ```bash
 bun install
 bun run codegen
-bun run jive:cicd:get-config
+bun run jive:cicd:build:plan
 bun run jive:cicd:build
 bun run jive:cicd:audit
 ```
