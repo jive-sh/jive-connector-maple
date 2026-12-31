@@ -33,7 +33,7 @@ const MONITOR = { provider: "observability", resourceType: "monitor" };
 const LOG = { provider: "observability", resourceType: "log" };
 const DASHBOARD = { provider: "observability", resourceType: "dashboard" };
 const signIn = (blob: string, requested = [METRIC, MONITOR, LOG, DASHBOARD], defaultRegion: MapleRegion = "us") =>
-  run(system(defaultRegion).exchange({ blob, requested }));
+  run(system(defaultRegion).exchange({ blob, requested, organization: "org", maybeMethod: Option.none() }));
 
 const notCalled = async () => {
   throw new Error("this connector's code calls no function of its component");
@@ -283,5 +283,5 @@ test("Maple silent for 20 seconds didn't answer", async () => {
 test("what is asked of a person names what the resources checked can do", () => {
   const { system: name, credentialFor: asked } = system();
   expect(name).toBe("maple");
-  expect(asked({ requested: [LOG] })).toEqual(credentialFor({ requested: [LOG] }));
+  expect(asked({ requested: [LOG], maybeMethod: Option.none() })).toEqual(credentialFor({ requested: [LOG] }));
 });

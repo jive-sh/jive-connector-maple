@@ -38,7 +38,14 @@ describe("identity and regions", () => {
       name: "Maple",
       signIn: {
         _tag: "Offered",
-        declaration: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] },
+        canonicalType: "account",
+        label: "Account (device sign-in)",
+        description: "Sign in with your Maple account via device authorization.",
+        declaration: {
+          signInHost: "app.maple.dev",
+          inputs: [],
+          steps: [{ kind: "device-code" }, { kind: "done" }],
+        },
       },
       reach: "account",
       passkeySites: [],

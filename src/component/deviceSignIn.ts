@@ -44,7 +44,7 @@ export const { start, poll, present, reserve, cancelStart, activate, claim, fini
       },
     };
   },
-  approve: async (ctx, { organization, uses, deviceCode, requested }): Promise<DeviceSignInAttempt> => {
+  approve: async (ctx, { organization, uses, deviceCode, requested, method }): Promise<DeviceSignInAttempt> => {
     const servesOnlyItself =
       uses.length === 1 &&
       uses.every((use) => use.organization === organization && use.reach.length === 1 && use.reach.every((namespace) => namespace === REACH_EVERYTHING));
@@ -57,6 +57,7 @@ export const { start, poll, present, reserve, cancelStart, activate, claim, fini
       reach: [REACH_EVERYTHING],
       blob,
       requested,
+      method,
     });
     if (answer.status === "connected") {
       return {

@@ -2,7 +2,9 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { convexTest, type TestConvex } from "convex-test";
 import { makeFunctionReference } from "convex/server";
 import { Array as Arr, Option, Record as Rec, Schema, Struct } from "effect";
+import { observability } from "jive-resource-provider-observability";
 import schema from "../src/component/schema";
+import { mapleIdentity } from "../src/identity";
 import { API_KEY, APP, FakeMaple, SOURCE_SECRET, wire, type Json, type Poll, type Seen } from "./fake-maple";
 
 /** The component's own functions on an in-memory Convex: the grant and reach checks, and Maple behind them. */
@@ -114,27 +116,98 @@ afterAll(async () => {
 });
 
 describe("the connection", () => {
-  test("describes the observability provider: metric, monitor, log, and dashboard", async () => {
-    const operations = Schema.Array(Schema.Struct({ name: Schema.String }));
-    const providers = reader(
-      Schema.Array(Schema.Struct({ provider: Schema.String, resourceTypes: Schema.Array(Schema.Struct({ name: Schema.String, operations })) })),
-    )(await query("connection:schema", {}));
+  test("describes the observability provider: metric, monitor, log, and dashboard with permissionCapabilities", async () => {
+    const Providers = Schema.Array(
+      Schema.Struct({
+        provider: Schema.String,
+        resourceTypes: Schema.Array(
+          Schema.Struct({
+            name: Schema.String,
+            module: Schema.String,
+            permissions: Schema.Array(Schema.String),
+            permissionCapabilities: Schema.OptionFromOptionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
+            operations: Schema.Array(Schema.Struct({ name: Schema.String })),
+          }),
+        ),
+      }),
+    );
+    const providers = Schema.decodeUnknownSync(Providers)(await query("connection:schema", {}));
     expect(
       providers.map(({ provider, resourceTypes }) => ({
         provider,
-        types: resourceTypes.map((type) => ({ name: type.name, operations: type.operations.map(({ name }) => name) })),
+        types: resourceTypes.map((type) => ({
+          name: type.name,
+          module: type.module,
+          permissions: type.permissions,
+          permissionCapabilities: type.permissionCapabilities,
+          operations: type.operations.map(({ name }) => name),
+        })),
       })),
     ).toEqual([
       {
         provider: "observability",
         types: [
-          { name: "metric", operations: ["ingest", "ingestBatch", "query"] },
-          { name: "monitor", operations: ["status", "mute", "unmute"] },
-          { name: "log", operations: ["ingest", "query"] },
-          { name: "dashboard", operations: [] },
+          {
+            name: "metric",
+            module: "metrics",
+            permissions: [...observability.resourceTypes.metric.permissions],
+            permissionCapabilities: Option.some(observability.resourceTypes.metric.permissionCapabilities),
+            operations: ["ingest", "ingestBatch", "query"],
+          },
+          {
+            name: "monitor",
+            module: "monitors",
+            permissions: [...observability.resourceTypes.monitor.permissions],
+            permissionCapabilities: Option.some(observability.resourceTypes.monitor.permissionCapabilities),
+            operations: ["status", "mute", "unmute"],
+          },
+          {
+            name: "log",
+            module: "logs",
+            permissions: [...observability.resourceTypes.log.permissions],
+            permissionCapabilities: Option.some(observability.resourceTypes.log.permissionCapabilities),
+            operations: ["ingest", "query"],
+          },
+          {
+            name: "dashboard",
+            module: "dashboards",
+            permissions: [...observability.resourceTypes.dashboard.permissions],
+            permissionCapabilities: Option.some(observability.resourceTypes.dashboard.permissionCapabilities),
+            operations: [],
+          },
         ],
       },
     ]);
+    for (const resourceType of providers.flatMap((provider) => provider.resourceTypes)) {
+      const maybeCapabilities = resourceType.permissionCapabilities;
+      expect(Option.isSome(maybeCapabilities)).toBe(true);
+      if (Option.isSome(maybeCapabilities)) {
+        const capabilities = maybeCapabilities.value;
+        expect(Object.keys(capabilities).sort()).toEqual([...resourceType.permissions].sort());
+        for (const entries of Object.values(capabilities)) {
+          expect(entries.length).toBeGreaterThan(0);
+          expect(entries.every((entry) => entry.trim().length > 0)).toBe(true);
+        }
+      }
+    }
+  });
+
+  test("offers the device sign-in option and flat setup metadata through connection.options", async () => {
+    expect(await query("connection:options", {})).toEqual([
+      {
+        id: "default",
+        label: mapleIdentity.signIn.label,
+        description: mapleIdentity.signIn.description,
+        canonicalType: mapleIdentity.signIn.canonicalType,
+        signInHost: mapleIdentity.signIn.declaration.signInHost,
+        inputs: [],
+        steps: [{ kind: "device-code" }, { kind: "done" }],
+      },
+    ]);
+  });
+
+  test("exposes no post-sign-in setup steps through connection.setupSteps", async () => {
+    expect(await query("connection:setupSteps", {})).toEqual([]);
   });
 
   test("gives no job a credential", async () => {

@@ -1,6 +1,7 @@
 import { Option } from "effect";
-import { defineConnector } from "jive-abstract-connector";
+import { connectionOptionsOf, defineConnector } from "jive-abstract-connector";
 import { observability } from "jive-resource-provider-observability";
+import { mapleIdentity } from "../identity";
 import { addressesForRegion, resolveMapleRegion, type MapleRegion } from "../regions";
 import type { MapleToken } from "./maple/http/interface";
 import { mapleSystem } from "./maple/system";
@@ -28,5 +29,6 @@ export const startMapleDevice = maple.startDevice;
 export const connector: ReturnType<typeof defineConnector<typeof PROVIDERS, MapleToken>> = defineConnector({
   providers: PROVIDERS,
   system: maple,
+  connectionOptions: connectionOptionsOf(mapleIdentity.signIn),
   requireAccountActivation: () => false,
 });
