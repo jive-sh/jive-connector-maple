@@ -24,6 +24,7 @@ import type * as maple_metrics from "../maple/metrics.js";
 import type * as maple_monitors from "../maple/monitors.js";
 import type * as maple_otlp from "../maple/otlp.js";
 import type * as maple_promql from "../maple/promql.js";
+import type * as maple_publicId from "../maple/publicId.js";
 import type * as maple_signIn from "../maple/signIn.js";
 import type * as maple_system from "../maple/system.js";
 import type * as metrics from "../metrics.js";
@@ -53,6 +54,7 @@ const fullApi: ApiFromModules<{
   "maple/monitors": typeof maple_monitors;
   "maple/otlp": typeof maple_otlp;
   "maple/promql": typeof maple_promql;
+  "maple/publicId": typeof maple_publicId;
   "maple/signIn": typeof maple_signIn;
   "maple/system": typeof maple_system;
   metrics: typeof metrics;
