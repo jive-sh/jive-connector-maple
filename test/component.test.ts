@@ -980,7 +980,7 @@ describe("monitors", () => {
         threshold: 10,
         window_minutes: 5,
         tags: ["ns:prod"],
-        destination_ids: [],
+        destination_ids: ["dest_1"],
         signal_type: "builder_query",
         environments: [],
         query_builder_draft: {
@@ -994,8 +994,77 @@ describe("monitors", () => {
         ...wire('{"raw_query_sql":null,"raw_query_reducer":null}'),
       },
     ]);
-    expect(await create({ enabled: false, severity: "critical" })).toMatchObject({ resource: { enabled: false, severity: "critical" } });
-    expect(last(maple.bodies("POST", RULES))).toMatchObject({ enabled: false, severity: "critical" });
+    expect(await create({ name: "  Trimmed monitor  ", enabled: false, severity: "critical" })).toMatchObject({
+      resource: { name: "Trimmed monitor", enabled: false, severity: "critical" },
+    });
+    expect(last(maple.bodies("POST", RULES))).toMatchObject({ name: "Trimmed monitor", enabled: false, severity: "critical", destination_ids: ["dest_1"] });
+  });
+
+  test("route new monitors to enabled destinations, escalation chains, disabled destinations, or an auto-provisioned email destination", async () => {
+    // 1. Multiple enabled destinations are attached; disabled ones are skipped while enabled ones exist.
+    maple.destinations = [
+      { id: "dest_enabled_1", object: "alert_destination", name: "Slack", type: "chat", enabled: true },
+      { id: "dest_disabled", object: "alert_destination", name: "Old", type: "webhook", enabled: false },
+      { id: "dest_enabled_2", object: "alert_destination", name: "PagerDuty", type: "pagerduty", enabled: true },
+    ];
+    expect(await create()).toMatchObject({ status: "ready" });
+    expect(last(maple.bodies("POST", RULES))).toMatchObject({ destination_ids: ["dest_enabled_1", "dest_enabled_2"] });
+
+    // 2. No enabled destinations -> falls back to the first escalation chain via `thresholds`.
+    maple.destinations = [{ id: "dest_disabled", object: "alert_destination", name: "Old", type: "webhook", enabled: false }];
+    maple.escalationChains = [{ id: "esc_primary", object: "escalation_chain", name: "Primary on-call" }];
+    expect(await create({ severity: "critical", threshold: 0 })).toMatchObject({
+      status: "ready",
+      resource: { severity: "critical", threshold: 0 },
+    });
+    expect(last(maple.bodies("POST", RULES))).toMatchObject({
+      thresholds: [{ severity: "critical", value: 0, destination_ids: [], escalation_chain_id: "esc_primary" }],
+    });
+
+    // 3. No enabled destinations and no escalation chains -> reuses an existing disabled destination.
+    maple.escalationChains = [];
+    expect(await create()).toMatchObject({ status: "ready" });
+    expect(last(maple.bodies("POST", RULES))).toMatchObject({ destination_ids: ["dest_disabled"] });
+
+    // 4. Zero destinations and zero escalation chains -> auto-provisions one reusable email destination for the signed-in user.
+    maple.destinations = [];
+    maple.seen = [];
+    expect(await create()).toMatchObject({ status: "ready" });
+    expect(maple.bodies("POST", "/v2/alerts/destinations")).toEqual([
+      { type: "email", name: "Jive monitors", member_user_ids: ["user_maple_1"], enabled: true },
+    ]);
+    const provisionedId = String(first(maple.destinations)["id"]);
+    expect(last(maple.bodies("POST", RULES))).toMatchObject({ destination_ids: [provisionedId] });
+
+    // Creating a second monitor reuses the provisioned destination without creating another.
+    expect(await create()).toMatchObject({ status: "ready" });
+    expect(maple.sent("POST", "/v2/alerts/destinations")).toHaveLength(1);
+    expect(last(maple.bodies("POST", RULES))).toMatchObject({ destination_ids: [provisionedId] });
+  });
+
+  test("refuse monitor creation cleanly when no routing exists and creating a default destination fails", async () => {
+    maple.destinations = [];
+    maple.escalationChains = [];
+    maple.answers.set(
+      "POST /v2/alerts/destinations",
+      answering({ error: { code: "alert_member_directory_not_configured", message: "Workspace member lookup requires Clerk authentication" } }, 500),
+    );
+    expect(await create()).toEqual({
+      status: "refused",
+      reason: expect.stringContaining("creating a default email destination returned HTTP 500: Workspace member lookup requires Clerk authentication"),
+    });
+    expect(maple.sent("POST", RULES)).toEqual([]);
+  });
+
+  test("surface Maple's structured HTTP 400 validation message when creating a monitor fails", async () => {
+    maple.answers.set(
+      `POST ${RULES}`,
+      answering({ error: { code: "alert_invalid", message: "Invalid alert rule: raw_query SQL must reference $__orgFilter", param: "raw_query_sql" } }, 400),
+    );
+    expect(await create()).toEqual({
+      status: "refused",
+      reason: expect.stringContaining("Maple answered HTTP 400: Invalid alert rule: raw_query SQL must reference $__orgFilter (raw_query_sql)"),
+    });
   });
 
   test.each([
@@ -1010,6 +1079,9 @@ describe("monitors", () => {
   });
 
   test.each([
+    { name: "a blank monitor name", changes: { name: "   " }, reason: "name must be non-empty" },
+    { name: "a non-finite threshold", changes: { threshold: Number.NaN }, reason: "finite number" },
+    { name: "an empty metric name", changes: { query: { kind: "metric", metric: "  ", aggregation: "max" } }, reason: "non-empty metric name" },
     { name: "a window of part of a minute", changes: { windowSeconds: 90 }, reason: "whole multiple of 60 seconds" },
     { name: "a namespace too long for a tag", changes: { namespace: "a".repeat(30) }, reason: "limited to 32 characters" },
     {
@@ -1168,6 +1240,14 @@ describe("monitors", () => {
 
   test("don't change to what Maple can't hold", async () => {
     await useMonitor();
+    expect(await call("monitors:update", { id, changes: { name: "   " } })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("name must be non-empty"),
+    });
+    expect(await call("monitors:update", { id, changes: { threshold: Number.POSITIVE_INFINITY } })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("finite number"),
+    });
     expect(await call("monitors:update", { id, changes: { windowSeconds: 90 } })).toMatchObject({
       status: "refused",
       reason: expect.stringContaining("multiple of 60"),

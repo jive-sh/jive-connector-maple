@@ -2,8 +2,16 @@ import { describe, expect, test } from "bun:test";
 import { Effect, Option, Result } from "effect";
 import { credentialFor, needsIngestSource, resourcesCoveredBy } from "../src/credential";
 import { mapleIdentity } from "../src/identity";
+import { errorDetailOf, unexpected } from "../src/component/maple/answers";
 import { encodeDashboardVariable, encodeDashboardWidget, encodeTimeRange, panelTypeToMaple } from "../src/component/maple/dashboards";
-import { buildMapleRuleQueryFields, quoteWhereClauseValue, validateNamespaceTag, validateWindowSeconds } from "../src/component/maple/monitors";
+import {
+  buildMapleRuleQueryFields,
+  quoteWhereClauseValue,
+  validateMonitorName,
+  validateNamespaceTag,
+  validateThreshold,
+  validateWindowSeconds,
+} from "../src/component/maple/monitors";
 import {
   HISTOGRAM_BOUNDS_DEFAULT,
   HISTOGRAM_BOUNDS_MS,
@@ -585,6 +593,53 @@ describe("monitor validation and query_builder_draft", () => {
     expect(quoteWhereClauseValue('say "hi"')).toEqual(Result.succeed("'say \"hi\"'"));
     expect(Result.isFailure(quoteWhereClauseValue(`both " and '`))).toBe(true);
     expect(Result.isFailure(quoteWhereClauseValue("line1\nline2"))).toBe(true);
+  });
+
+  test("validateMonitorName trims and rejects empty or whitespace-only names", () => {
+    expect(validateMonitorName("  High latency  ")).toEqual(Result.succeed("High latency"));
+    expect(Result.isFailure(validateMonitorName(""))).toBe(true);
+    expect(Result.isFailure(validateMonitorName("   "))).toBe(true);
+  });
+
+  test("validateThreshold accepts finite numbers and rejects NaN or Infinity", () => {
+    expect(validateThreshold(0)).toEqual(Result.succeed(0));
+    expect(validateThreshold(-1.5)).toEqual(Result.succeed(-1.5));
+    expect(Result.isFailure(validateThreshold(Number.NaN))).toBe(true);
+    expect(Result.isFailure(validateThreshold(Number.POSITIVE_INFINITY))).toBe(true);
+    expect(Result.isFailure(validateThreshold(Number.NEGATIVE_INFINITY))).toBe(true);
+  });
+
+  test("buildMapleRuleQueryFields rejects blank metric names", () => {
+    expect(buildMapleRuleQueryFields("prod", { kind: "metric", metric: "   ", aggregation: "max" })).toEqual(
+      Result.fail("Metric monitor query requires a non-empty metric name."),
+    );
+  });
+
+  test("errorDetailOf extracts structured Maple v2 error messages safely and ignores raw bodies", () => {
+    const answerOf = (text: string, status = 400) => ({ status, maybeRetryAfter: Option.none<string>(), text, refusesSignIn: false });
+    expect(
+      errorDetailOf(
+        answerOf(
+          JSON.stringify({
+            error: {
+              code: "alert_invalid",
+              message: "  Invalid alert rule:\n  at least one destination must be selected  ",
+              param: "destination_ids",
+            },
+          }),
+        ),
+      ),
+    ).toEqual(Option.some("Invalid alert rule: at least one destination must be selected (destination_ids)"));
+    expect(errorDetailOf(answerOf(JSON.stringify({ error: { message: "a".repeat(320) } })))).toEqual(Option.some(`${"a".repeat(297)}...`));
+    expect(errorDetailOf(answerOf(JSON.stringify({ error: "plain_secret_text" })))).toEqual(Option.none());
+    expect(errorDetailOf(answerOf("<html>502 Bad Gateway</html>", 502))).toEqual(Option.none());
+    expect(errorDetailOf(answerOf(JSON.stringify({ error: { type: "permission_error", code: "insufficient_scope" } }), 403))).toEqual(Option.none());
+    expect(
+      unexpected({
+        answer: answerOf(JSON.stringify({ error: { message: "Invalid alert rule: missing destination" } }), 400),
+        doing: 'creating Maple monitor "CPU"',
+      }).message,
+    ).toBe('creating Maple monitor "CPU": Maple answered HTTP 400: Invalid alert rule: missing destination');
   });
 
   test("buildMapleRuleQueryFields conforms to @maple/query-model for metric, log, and raw", () => {

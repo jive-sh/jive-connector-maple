@@ -26,6 +26,23 @@ const FormBody = "application/x-www-form-urlencoded";
 const page = (data: unknown): Response => Response.json({ object: "list", data, has_more: false, ...wire('{"next_cursor":null}') });
 const notFound = (): Response => Response.json({ error: "not_found" }, { status: 404 });
 
+const CreateRuleBody = Schema.Struct({
+  severity: Schema.OptionFromOptionalKey(Schema.String),
+  threshold: Schema.OptionFromOptionalKey(Schema.Number),
+  destination_ids: Schema.OptionFromOptionalKey(Schema.Array(Schema.String)),
+  thresholds: Schema.OptionFromOptionalKey(
+    Schema.Array(
+      Schema.Struct({
+        severity: Schema.String,
+        value: Schema.Number,
+        destination_ids: Schema.Array(Schema.String),
+        escalation_chain_id: Schema.OptionFromOptionalNullOr(Schema.String),
+      }),
+    ),
+  ),
+});
+const decodeCreateRuleBody = Schema.decodeUnknownOption(CreateRuleBody);
+
 /** What an earlier request sent, read as the object it is. */
 export const bodyOf = ({ headers, rawBody }: Seen): Json =>
   Option.exists(Rec.get(headers, "content-type"), (type) => type.includes(FormBody)) ? Object.fromEntries(new URLSearchParams(rawBody)) : wire(rawBody);
@@ -50,6 +67,8 @@ export class FakeMaple {
   sources: ReadonlyArray<string> = [];
   metrics: ReadonlyArray<{ readonly name: string; readonly type: string; readonly service_name: string; readonly unit: string }> = [];
   rules = new Map<string, Json>();
+  destinations: ReadonlyArray<Json> = [{ id: "dest_1", object: "alert_destination", name: "Primary Alerts", type: "email", enabled: true }];
+  escalationChains: ReadonlyArray<Json> = [];
   dashboards = new Map<string, Json>();
   incidents: ReadonlyArray<Json> = [];
   checks: ReadonlyArray<Json> = [];
@@ -148,10 +167,21 @@ export class FakeMaple {
       case "POST /v2/logs/breakdown":
       case "POST /v2/logs/search":
         return page([]);
+      case "GET /v2/alerts/destinations":
+        return page(this.destinations);
+      case "POST /v2/alerts/destinations": {
+        const body = bodyOf(request);
+        const id = this.newId("dest");
+        const created: Json = { object: "alert_destination", enabled: true, ...body, id };
+        this.destinations = [...this.destinations, created];
+        return Response.json(created);
+      }
+      case "GET /v2/alerts/escalation_chains":
+        return page(this.escalationChains);
       case "GET /v2/alerts/rules":
         return page([...this.rules.values()]);
       case "POST /v2/alerts/rules":
-        return this.keep(this.rules, { object: "alert_rule", ...wire('{"last_evaluated_at":null}'), ...bodyOf(request), id: this.newId("alrt") });
+        return this.createAlertRule(request);
       case "GET /v2/alerts/incidents":
         return page(this.incidents.filter((incident) => Option.contains(Rec.get(query, "rule_id"), incident["rule_id"])));
       case "GET /v2/alerts/silences":
@@ -229,6 +259,53 @@ export class FakeMaple {
         },
       }),
     );
+  }
+
+  private createAlertRule(request: Seen): Response {
+    const body = bodyOf(request);
+    const maybeParsed = decodeCreateRuleBody(body);
+    if (Option.isNone(maybeParsed)) {
+      return Response.json(
+        {
+          error: {
+            _tag: "@maple/http/v2/InvalidRequestError",
+            type: "invalid_request_error",
+            code: "parameter_invalid",
+            title: "Invalid request",
+            message: "The request did not match the endpoint schema.",
+          },
+        },
+        { status: 400 },
+      );
+    }
+    const parsed = maybeParsed.value;
+    const maybeTiers = parsed.thresholds;
+    const hasRouting = Option.match(maybeTiers, {
+      onSome: (tiers) =>
+        tiers.length > 0 &&
+        tiers.every((tier) => tier.destination_ids.length > 0 || Option.exists(tier.escalation_chain_id, (chainId) => chainId.trim() !== "")),
+      onNone: () => Option.exists(parsed.destination_ids, (ids) => ids.length > 0),
+    });
+    if (!hasRouting) {
+      return Response.json(
+        {
+          error: {
+            _tag: "@maple/http/errors/AlertValidationError",
+            type: "invalid_request_error",
+            code: "alert_invalid",
+            title: "Invalid alert request",
+            message: "Invalid alert rule: at least one destination or an escalation chain must be selected",
+          },
+        },
+        { status: 400 },
+      );
+    }
+    const maybeFirstTier = Option.flatMap(maybeTiers, (tiers) => Arr.head(tiers));
+    const legacy = Option.match(maybeFirstTier, {
+      onNone: () => ({}),
+      onSome: (tier) => ({ severity: tier.severity, threshold: tier.value, destination_ids: tier.destination_ids }),
+    });
+    return this.keep(this.rules, { object: "alert_rule", ...wire('{"last_evaluated_at":null}'), ...body, ...legacy, id: this.newId("alrt") });
   }
 
   private newId(kind: string): string {

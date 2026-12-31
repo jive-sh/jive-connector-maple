@@ -166,6 +166,45 @@ describe("multi-page pagination and loop protection", () => {
     expect(looped).toMatchObject({ status: "listed" });
     expect(maple.sent("GET", "/v2/dashboards")).toHaveLength(20);
   });
+
+  test("paginates alert destinations during monitors:create and attaches enabled destinations across pages", async () => {
+    maple.answers.set("GET /v2/alerts/destinations", (req) => {
+      const cursor = Option.getOrElse(Option.fromUndefinedOr(req.query["cursor"]), () => "");
+      if (cursor === "") {
+        return Response.json({
+          object: "list",
+          data: [{ id: "dest_p1", enabled: false }],
+          has_more: true,
+          next_cursor: "d-page-2",
+        });
+      }
+      return Response.json({
+        object: "list",
+        data: [{ id: "dest_p2", enabled: true }],
+        has_more: false,
+        ...wire('{"next_cursor":null}'),
+      });
+    });
+
+    const created = await run("monitors:create", {
+      connection,
+      caller: CALLER,
+      spec: {
+        namespace: "prod",
+        name: "Scrape failing",
+        query: { kind: "metric", metric: "jive.convex.scrape.deployments_total", aggregation: "max", filter: { status: "error" } },
+        message: "Convex usage scrape failing",
+        threshold: 0,
+        operator: "gt",
+        windowSeconds: 900,
+        severity: "critical",
+        enabled: true,
+      },
+    });
+    expect(created).toMatchObject({ status: "ready" });
+    expect(maple.sent("GET", "/v2/alerts/destinations").map(({ query }) => query)).toEqual([{ limit: "100" }, { limit: "100", cursor: "d-page-2" }]);
+    expect(maple.bodies("POST", "/v2/alerts/rules")).toMatchObject([{ destination_ids: ["dest_p2"], window_minutes: 15, threshold: 0, severity: "critical" }]);
+  });
 });
 
 describe("dashboard cross-namespace isolation, concurrency 409, 404 races, and pinned grants", () => {
@@ -230,6 +269,7 @@ describe("HTTP error contracts and subset resource-type gating", () => {
 
     for (const badResponse of [
       () => Response.json({ error: API_KEY }, { status: 403 }),
+      () => Response.json({ error: { message: `invalid with ${API_KEY}` } }, { status: 400 }),
       () => Response.json({ error: API_KEY }, { status: 503 }),
       () => new Response(`<html>${API_KEY}</html>`, { status: 200 }),
     ]) {

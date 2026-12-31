@@ -13,7 +13,8 @@ A public Jive connector for [Maple](https://maple.dev), implementing `jive-resou
   - `create`, `update`, `remove` return `refused` because metrics are created implicitly on ingest
 - **Monitors (`monitors` module / `observability.monitor`):**
   - `create`, `get`, `list`, `update`, `remove` via Maple `/v2/alerts/rules`, namespace-scoped with `ns:<namespace>` tags (max 32 characters total) and `@maple/query-model`-conformant `query_builder_draft` (for `metric` and `log` monitors) or `raw_query_sql` (for `raw` monitors)
-  - `windowSeconds` validated as a whole number of minutes in `60..86400` (`1..1440` minutes)
+  - Automatic alert routing on `create` to satisfy Maple's non-empty destination/escalation-chain requirement: attaches enabled alert destinations (`GET /v2/alerts/destinations`), falls back to the first escalation chain (`GET /v2/alerts/escalation_chains`) or an existing disabled destination, or auto-provisions one reusable `"Jive monitors"` email destination (`POST /v2/alerts/destinations`) for the signed-in Maple user when none exist
+  - `windowSeconds` validated as a whole number of minutes in `60..86400` (`1..1440` minutes); monitor names trimmed/validated non-empty, thresholds validated finite, and metric names validated non-empty
   - `status` composing Maple's rule, latest incident, active silences, and latest check into `ok | warn | alert | noData`
   - `mute` and `unmute` via Maple `/v2/alerts/silences` and `/v2/alerts/silences/:id/end`
 - **Logs (`logs` module / `observability.log`):**

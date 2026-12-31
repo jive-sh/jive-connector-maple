@@ -22,6 +22,37 @@ export function decoded<S extends Schema.Top & { readonly DecodingServices: neve
   return Effect.fail(mapleFailed(`${doing}: Maple answered something its API doesn't describe (HTTP ${answer.status})`, maybeCode));
 }
 
+const MAX_ERROR_DETAIL_LENGTH = 300;
+
+const V2ErrorBody = Schema.fromJsonString(
+  Schema.Struct({
+    error: Schema.Struct({
+      message: Schema.OptionFromOptionalNullOr(Schema.String),
+      param: Schema.OptionFromOptionalNullOr(Schema.String),
+    }),
+  }),
+);
+
+const compact = (text: string): string => text.replace(/\s+/g, " ").trim();
+
+/**
+ * Extracts the safe public `error.message` (and optional `error.param`) from Maple's structured v2
+ * error envelope without ever surfacing raw response bodies, HTML, or headers.
+ */
+export function errorDetailOf(answer: MapleAnswer): Option.Option<string> {
+  const maybeEnvelope = Schema.decodeUnknownOption(V2ErrorBody)(answer.text);
+  if (Option.isNone(maybeEnvelope)) return Option.none();
+  const { message: maybeRawMessage, param: maybeRawParam } = maybeEnvelope.value.error;
+  const maybeMessage = Option.filter(Option.map(maybeRawMessage, compact), (text) => text !== "");
+  if (Option.isNone(maybeMessage)) return Option.none();
+  const clipped = maybeMessage.value.length > MAX_ERROR_DETAIL_LENGTH ? `${maybeMessage.value.slice(0, MAX_ERROR_DETAIL_LENGTH - 3)}...` : maybeMessage.value;
+  const maybeParam = Option.filter(Option.map(maybeRawParam, compact), (text) => text !== "");
+  return Option.match(maybeParam, {
+    onNone: () => Option.some(clipped),
+    onSome: (param) => Option.some(`${clipped} (${param})`),
+  });
+}
+
 /** Formats an unexpected HTTP status from Maple without leaking raw headers or credentials. */
 export function unexpected({ answer, doing }: { readonly answer: MapleAnswer; readonly doing: string }, maybeCode = Option.none<RefusalCode>()): MapleFailure {
   const retry = Option.match(
@@ -31,8 +62,12 @@ export function unexpected({ answer, doing }: { readonly answer: MapleAnswer; re
       onSome: (seconds) => ` (retry after ${seconds}s)`,
     },
   );
+  const detail = Option.match(errorDetailOf(answer), {
+    onNone: () => "",
+    onSome: (text) => `: ${text}`,
+  });
   return new MapleFailure({
-    message: `${doing}: Maple answered HTTP ${answer.status}${retry}`,
+    message: `${doing}: Maple answered HTTP ${answer.status}${retry}${detail}`,
     maybeCode,
     signInExpired: answer.refusesSignIn,
   });

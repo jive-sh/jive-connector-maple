@@ -9,7 +9,7 @@ import type {
   MonitorSpec,
   MonitorState,
 } from "jive-resource-provider-observability";
-import { PAGE_FIELDS, decoded, nextCursorOf, succeeded, unexpected } from "./answers";
+import { PAGE_FIELDS, decoded, errorDetailOf, nextCursorOf, succeeded, unexpected } from "./answers";
 import { partOf, type AnswerOf, type CallOf } from "./call";
 import { mapleFailed, type MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
@@ -22,6 +22,7 @@ const MAX_ATTR_FILTERS = 5;
 const WHERE_KEY_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const LIST_LIMIT = 100;
 const MAX_LIST_PAGES = 20;
+const MANAGED_DESTINATION_NAME = "Jive monitors";
 
 export const namespaceTag = (namespace: string): string => `ns:${namespace}`;
 
@@ -47,6 +48,23 @@ export function validateWindowSeconds(windowSeconds: number): Result.Result<numb
     return Result.fail(`Maple monitor windowSeconds must be between ${MIN_WINDOW_MINUTES * 60} and ${MAX_WINDOW_MINUTES * 60} seconds (1 to 1440 minutes).`);
   }
   return Result.succeed(minutes);
+}
+
+/** Validates and trims a monitor name for Maple's trimmed `NonEmptyString` rule name schema. */
+export function validateMonitorName(name: string): Result.Result<string, string> {
+  const trimmed = name.trim();
+  if (trimmed === "") {
+    return Result.fail("Maple monitor name must be non-empty.");
+  }
+  return Result.succeed(trimmed);
+}
+
+/** Validates that a monitor threshold is a finite number. */
+export function validateThreshold(threshold: number): Result.Result<number, string> {
+  if (!Number.isFinite(threshold)) {
+    return Result.fail("Maple monitor threshold must be a finite number.");
+  }
+  return Result.succeed(threshold);
 }
 
 /**
@@ -107,13 +125,17 @@ export function buildMapleRuleQueryFields(namespace: string, query: MonitorQuery
   if (Result.isFailure(quotedNs)) return Result.fail(quotedNs.failure);
 
   if (query.kind === "metric") {
+    const metricName = query.metric.trim();
+    if (metricName === "") {
+      return Result.fail("Metric monitor query requires a non-empty metric name.");
+    }
     const attrClauses = buildAttributeClauses(Option.fromUndefinedOr(query.filter));
     if (Result.isFailure(attrClauses)) return Result.fail(attrClauses.failure);
     const whereClause = [`service.name = ${quotedNs.success}`, ...attrClauses.success].join(" AND ");
     return Result.succeed(
       builderQuery({
         dataSource: "metrics",
-        metricName: query.metric,
+        metricName,
         aggregation: query.aggregation,
         whereClause,
       }),
@@ -222,6 +244,38 @@ const V2AlertCheckListJson = Schema.fromJsonString(
     data: Schema.Array(V2AlertCheckSchema),
   }),
 );
+
+const V2AlertDestinationSchema = Schema.Struct({
+  id: Schema.NonEmptyString,
+  enabled: Schema.Boolean,
+});
+const V2AlertDestinationJson = Schema.fromJsonString(V2AlertDestinationSchema);
+const V2AlertDestinationListJson = Schema.fromJsonString(
+  Schema.Struct({
+    data: Schema.Array(V2AlertDestinationSchema),
+    ...PAGE_FIELDS,
+  }),
+);
+
+const V2EscalationChainSchema = Schema.Struct({
+  id: Schema.NonEmptyString,
+});
+const V2EscalationChainListJson = Schema.fromJsonString(
+  Schema.Struct({
+    data: Schema.Array(V2EscalationChainSchema),
+    ...PAGE_FIELDS,
+  }),
+);
+
+const SessionUserJson = Schema.fromJsonString(
+  Schema.Struct({
+    userId: Schema.NonEmptyString,
+  }),
+);
+
+type RuleRouting =
+  | { readonly kind: "destinations"; readonly destinationIds: ReadonlyArray<string> }
+  | { readonly kind: "escalationChain"; readonly escalationChainId: string };
 
 const AGGREGATIONS = ["avg", "sum", "min", "max", "count", "p95", "p99"] as const;
 const LOG_SEVERITIES = ["debug", "info", "warn", "error", "fatal"] as const;
@@ -345,6 +399,126 @@ function* fetchRuleInNamespace({
 const monitorNotFound = ({ namespace, monitor }: { readonly namespace: string; readonly monitor: string }): MapleFailure =>
   mapleFailed(`Maple monitor "${namespace}/${monitor}" was not found.`);
 
+function* listAlertDestinations({
+  token,
+  doing,
+}: {
+  readonly token: MapleToken;
+  readonly doing: string;
+}): Effect.fn.Return<Array<typeof V2AlertDestinationSchema.Type>, MapleFailure, MapleHttp> {
+  const http = yield* MapleHttp;
+  const destinations: Array<typeof V2AlertDestinationSchema.Type> = [];
+  let maybeCursor = Option.none<string>();
+  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+    const query = {
+      limit: String(LIST_LIMIT),
+      ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
+    };
+    const answer = yield* http.read({ apiKey: token.apiKey, path: ["alerts", "destinations"], query });
+    if (!succeeded(answer)) return yield* unexpected({ answer, doing });
+    const body = yield* decoded({ schema: V2AlertDestinationListJson, answer, doing });
+    destinations.push(...body.data);
+    maybeCursor = nextCursorOf(body);
+    if (Option.isNone(maybeCursor)) break;
+  }
+  return destinations;
+}
+
+function* findFirstEscalationChainId({
+  token,
+  doing,
+}: {
+  readonly token: MapleToken;
+  readonly doing: string;
+}): Effect.fn.Return<Option.Option<string>, MapleFailure, MapleHttp> {
+  const http = yield* MapleHttp;
+  const answer = yield* http.read({ apiKey: token.apiKey, path: ["alerts", "escalation_chains"], query: { limit: "1" } });
+  if (answer.status === 404) return Option.none();
+  if (!succeeded(answer)) return yield* unexpected({ answer, doing });
+  const body = yield* decoded({ schema: V2EscalationChainListJson, answer, doing });
+  return Option.map(Arr.head(body.data), ({ id }) => id);
+}
+
+function* createDefaultEmailDestination({
+  token,
+  doing,
+}: {
+  readonly token: MapleToken;
+  readonly doing: string;
+}): Effect.fn.Return<Result.Result<string, string>, MapleFailure, MapleHttp> {
+  const http = yield* MapleHttp;
+  const sessionAnswer = yield* http.session({ method: "GET", path: ["session"], apiKey: token.apiKey });
+  if (!succeeded(sessionAnswer)) {
+    const suffix = Option.match(errorDetailOf(sessionAnswer), { onNone: () => "", onSome: (text) => `: ${text}` });
+    return Result.fail(`reading the Maple session returned HTTP ${sessionAnswer.status}${suffix}`);
+  }
+  const maybeSession = Schema.decodeUnknownOption(SessionUserJson)(sessionAnswer.text);
+  if (Option.isNone(maybeSession)) {
+    return Result.fail("the Maple session did not include a userId");
+  }
+  const destAnswer = yield* http.send({
+    apiKey: token.apiKey,
+    method: "POST",
+    path: ["alerts", "destinations"],
+    maybeBody: Option.some({
+      type: "email",
+      name: MANAGED_DESTINATION_NAME,
+      member_user_ids: [maybeSession.value.userId],
+      enabled: true,
+    }),
+  });
+  if (destAnswer.refusesSignIn) return yield* unexpected({ answer: destAnswer, doing });
+  if (!succeeded(destAnswer)) {
+    const suffix = Option.match(errorDetailOf(destAnswer), { onNone: () => "", onSome: (text) => `: ${text}` });
+    return Result.fail(`creating a default email destination returned HTTP ${destAnswer.status}${suffix}`);
+  }
+  const created = yield* decoded({ schema: V2AlertDestinationJson, answer: destAnswer, doing });
+  return Result.succeed(created.id);
+}
+
+/**
+ * Maple rejects alert rules whose tiers have neither an alert destination nor an escalation chain
+ * (`packages/backend-alerting/src/services/alerts/alert-thresholds.ts`). Resolves routing in order:
+ * enabled org destinations -> first escalation chain -> first disabled destination -> reusable email destination.
+ */
+function* resolveRuleRouting({
+  token,
+  monitorName,
+}: {
+  readonly token: MapleToken;
+  readonly monitorName: string;
+}): Effect.fn.Return<Result.Result<RuleRouting, string>, MapleFailure, MapleHttp> {
+  const destinations = yield* listAlertDestinations({
+    token,
+    doing: `creating Maple monitor "${monitorName}" (listing alert destinations)`,
+  });
+  const enabledIds = destinations.filter((destination) => destination.enabled).map((destination) => destination.id);
+  if (enabledIds.length > 0) {
+    return Result.succeed({ kind: "destinations", destinationIds: enabledIds });
+  }
+  const maybeChainId = yield* findFirstEscalationChainId({
+    token,
+    doing: `creating Maple monitor "${monitorName}" (listing escalation chains)`,
+  });
+  if (Option.isSome(maybeChainId)) {
+    return Result.succeed({ kind: "escalationChain", escalationChainId: maybeChainId.value });
+  }
+  const maybeDisabled = Arr.head(destinations);
+  if (Option.isSome(maybeDisabled)) {
+    return Result.succeed({ kind: "destinations", destinationIds: [maybeDisabled.value.id] });
+  }
+  const created = yield* createDefaultEmailDestination({
+    token,
+    doing: `creating Maple monitor "${monitorName}" (creating default alert destination)`,
+  });
+  if (Result.isFailure(created)) {
+    return Result.fail(
+      `Maple requires at least one alert destination or escalation chain to create a monitor (${created.failure}). Configure one in Maple and retry.`,
+    );
+  }
+  return Result.succeed({ kind: "destinations", destinationIds: [created.success] });
+}
+
 /** Creates a Maple alert rule scoped to `spec.namespace`. */
 export function* create({
   token,
@@ -362,29 +536,52 @@ export function* create({
   if (Option.isSome(maybeImmutableIds)) {
     return { status: "refused", reason: "The grant pins an existing monitor id, so a new monitor cannot be created." };
   }
+  const name = validateMonitorName(spec.name);
+  if (Result.isFailure(name)) return { status: "refused", reason: name.failure };
   const tag = validateNamespaceTag(spec.namespace);
   if (Result.isFailure(tag)) return { status: "refused", reason: tag.failure };
   const windowMinutes = validateWindowSeconds(spec.windowSeconds);
   if (Result.isFailure(windowMinutes)) return { status: "refused", reason: windowMinutes.failure };
+  const threshold = validateThreshold(spec.threshold);
+  if (Result.isFailure(threshold)) return { status: "refused", reason: threshold.failure };
   const queryFields = buildMapleRuleQueryFields(spec.namespace, spec.query);
   if (Result.isFailure(queryFields)) return { status: "refused", reason: queryFields.failure };
 
+  const routing = yield* resolveRuleRouting({ token, monitorName: name.success });
+  if (Result.isFailure(routing)) return { status: "refused", reason: routing.failure };
+
   const http = yield* MapleHttp;
+  const severity: MonitorSeverity = Option.getOrElse(Option.fromUndefinedOr(spec.severity), () => "warning");
+  const routingFields =
+    routing.success.kind === "destinations"
+      ? {
+          severity,
+          threshold: threshold.success,
+          destination_ids: routing.success.destinationIds,
+        }
+      : {
+          thresholds: [
+            {
+              severity,
+              value: threshold.success,
+              destination_ids: [],
+              escalation_chain_id: routing.success.escalationChainId,
+            },
+          ],
+        };
   const body = {
-    name: spec.name,
+    name: name.success,
     notes: spec.message,
     enabled: Option.getOrElse(Option.fromUndefinedOr(spec.enabled), () => true),
-    severity: Option.getOrElse(Option.fromUndefinedOr(spec.severity), () => "warning"),
     comparator: spec.operator,
-    threshold: spec.threshold,
     window_minutes: windowMinutes.success,
     tags: [tag.success],
-    destination_ids: [],
+    ...routingFields,
     ...queryFields.success,
   };
   const answer = yield* http.send({ apiKey: token.apiKey, method: "POST", path: ["alerts", "rules"], maybeBody: Option.some(body) });
-  if (!succeeded(answer)) return yield* unexpected({ answer, doing: `creating Maple monitor "${spec.name}"` });
-  const rule = yield* decoded({ schema: V2AlertRuleJson, answer, doing: `creating Maple monitor "${spec.name}"` });
+  if (!succeeded(answer)) return yield* unexpected({ answer, doing: `creating Maple monitor "${name.success}"` });
+  const rule = yield* decoded({ schema: V2AlertRuleJson, answer, doing: `creating Maple monitor "${name.success}"` });
   return {
     status: "ready",
     resource: toMonitorResource({ namespace: spec.namespace, rule, appUrl: http.addresses.app }),
@@ -469,17 +666,21 @@ export function* update({
   const maybeExisting = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
   if (Option.isNone(maybeExisting)) return { status: "missing" };
 
+  const name = Result.transposeMapOption(Option.fromUndefinedOr(changes.name), validateMonitorName);
+  if (Result.isFailure(name)) return { status: "refused", reason: name.failure };
+  const threshold = Result.transposeMapOption(Option.fromUndefinedOr(changes.threshold), validateThreshold);
+  if (Result.isFailure(threshold)) return { status: "refused", reason: threshold.failure };
   const windowMinutes = Result.transposeMapOption(Option.fromUndefinedOr(changes.windowSeconds), validateWindowSeconds);
   if (Result.isFailure(windowMinutes)) return { status: "refused", reason: windowMinutes.failure };
   const queryFields = Result.transposeMapOption(Option.fromUndefinedOr(changes.query), (query) => buildMapleRuleQueryFields(namespace, query));
   if (Result.isFailure(queryFields)) return { status: "refused", reason: queryFields.failure };
   const patch = {
-    ...changed("name", Option.fromUndefinedOr(changes.name)),
+    ...changed("name", name.success),
     ...changed("notes", Option.fromUndefinedOr(changes.message)),
     ...changed("enabled", Option.fromUndefinedOr(changes.enabled)),
     ...changed("severity", Option.fromUndefinedOr(changes.severity)),
     ...changed("comparator", Option.fromUndefinedOr(changes.operator)),
-    ...changed("threshold", Option.fromUndefinedOr(changes.threshold)),
+    ...changed("threshold", threshold.success),
     ...changed("window_minutes", windowMinutes.success),
     ...Option.getOrElse(queryFields.success, () => ({})),
   };
