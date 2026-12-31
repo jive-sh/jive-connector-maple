@@ -245,33 +245,24 @@ const V2AlertCheckListJson = Schema.fromJsonString(
   }),
 );
 
-const V2AlertDestinationSchema = Schema.Struct({
-  id: Schema.NonEmptyString,
-  enabled: Schema.Boolean,
-});
+const V2AlertDestinationSchema = Schema.Struct({ id: Schema.NonEmptyString, enabled: Schema.Boolean });
 const V2AlertDestinationJson = Schema.fromJsonString(V2AlertDestinationSchema);
-const V2AlertDestinationListJson = Schema.fromJsonString(
-  Schema.Struct({
-    data: Schema.Array(V2AlertDestinationSchema),
-    ...PAGE_FIELDS,
-  }),
-);
+const V2AlertDestinationListJson = Schema.fromJsonString(Schema.Struct({ data: Schema.Array(V2AlertDestinationSchema), ...PAGE_FIELDS }));
 
-const V2EscalationChainSchema = Schema.Struct({
-  id: Schema.NonEmptyString,
-});
-const V2EscalationChainListJson = Schema.fromJsonString(
-  Schema.Struct({
-    data: Schema.Array(V2EscalationChainSchema),
-    ...PAGE_FIELDS,
-  }),
-);
+const V2EscalationChainSchema = Schema.Struct({ id: Schema.NonEmptyString });
+const V2EscalationChainListJson = Schema.fromJsonString(Schema.Struct({ data: Schema.Array(V2EscalationChainSchema), ...PAGE_FIELDS }));
 
-const SessionUserJson = Schema.fromJsonString(
-  Schema.Struct({
-    userId: Schema.NonEmptyString,
-  }),
-);
+const SessionUserJson = Schema.fromJsonString(Schema.Struct({ userId: Schema.NonEmptyString }));
+
+interface MapleTask {
+  readonly token: MapleToken;
+  readonly doing: string;
+}
+
+interface RuleRoutingInput {
+  readonly token: MapleToken;
+  readonly monitorName: string;
+}
 
 type RuleRouting =
   | { readonly kind: "destinations"; readonly destinationIds: ReadonlyArray<string> }
@@ -399,13 +390,7 @@ function* fetchRuleInNamespace({
 const monitorNotFound = ({ namespace, monitor }: { readonly namespace: string; readonly monitor: string }): MapleFailure =>
   mapleFailed(`Maple monitor "${namespace}/${monitor}" was not found.`);
 
-function* listAlertDestinations({
-  token,
-  doing,
-}: {
-  readonly token: MapleToken;
-  readonly doing: string;
-}): Effect.fn.Return<Array<typeof V2AlertDestinationSchema.Type>, MapleFailure, MapleHttp> {
+function* listAlertDestinations({ token, doing }: MapleTask): Effect.fn.Return<Array<typeof V2AlertDestinationSchema.Type>, MapleFailure, MapleHttp> {
   const http = yield* MapleHttp;
   const destinations: Array<typeof V2AlertDestinationSchema.Type> = [];
   let maybeCursor = Option.none<string>();
@@ -424,13 +409,7 @@ function* listAlertDestinations({
   return destinations;
 }
 
-function* findFirstEscalationChainId({
-  token,
-  doing,
-}: {
-  readonly token: MapleToken;
-  readonly doing: string;
-}): Effect.fn.Return<Option.Option<string>, MapleFailure, MapleHttp> {
+function* findFirstEscalationChainId({ token, doing }: MapleTask): Effect.fn.Return<Option.Option<string>, MapleFailure, MapleHttp> {
   const http = yield* MapleHttp;
   const answer = yield* http.read({ apiKey: token.apiKey, path: ["alerts", "escalation_chains"], query: { limit: "1" } });
   if (answer.status === 404) return Option.none();
@@ -439,13 +418,7 @@ function* findFirstEscalationChainId({
   return Option.map(Arr.head(body.data), ({ id }) => id);
 }
 
-function* createDefaultEmailDestination({
-  token,
-  doing,
-}: {
-  readonly token: MapleToken;
-  readonly doing: string;
-}): Effect.fn.Return<Result.Result<string, string>, MapleFailure, MapleHttp> {
+function* createDefaultEmailDestination({ token, doing }: MapleTask): Effect.fn.Return<Result.Result<string, string>, MapleFailure, MapleHttp> {
   const http = yield* MapleHttp;
   const sessionAnswer = yield* http.session({ method: "GET", path: ["session"], apiKey: token.apiKey });
   if (!succeeded(sessionAnswer)) {
@@ -460,12 +433,7 @@ function* createDefaultEmailDestination({
     apiKey: token.apiKey,
     method: "POST",
     path: ["alerts", "destinations"],
-    maybeBody: Option.some({
-      type: "email",
-      name: MANAGED_DESTINATION_NAME,
-      member_user_ids: [maybeSession.value.userId],
-      enabled: true,
-    }),
+    maybeBody: Option.some({ type: "email", name: MANAGED_DESTINATION_NAME, member_user_ids: [maybeSession.value.userId], enabled: true }),
   });
   if (destAnswer.refusesSignIn) return yield* unexpected({ answer: destAnswer, doing });
   if (!succeeded(destAnswer)) {
@@ -481,25 +449,13 @@ function* createDefaultEmailDestination({
  * (`packages/backend-alerting/src/services/alerts/alert-thresholds.ts`). Resolves routing in order:
  * enabled org destinations -> first escalation chain -> first disabled destination -> reusable email destination.
  */
-function* resolveRuleRouting({
-  token,
-  monitorName,
-}: {
-  readonly token: MapleToken;
-  readonly monitorName: string;
-}): Effect.fn.Return<Result.Result<RuleRouting, string>, MapleFailure, MapleHttp> {
-  const destinations = yield* listAlertDestinations({
-    token,
-    doing: `creating Maple monitor "${monitorName}" (listing alert destinations)`,
-  });
+function* resolveRuleRouting({ token, monitorName }: RuleRoutingInput): Effect.fn.Return<Result.Result<RuleRouting, string>, MapleFailure, MapleHttp> {
+  const destinations = yield* listAlertDestinations({ token, doing: `creating Maple monitor "${monitorName}" (listing alert destinations)` });
   const enabledIds = destinations.filter((destination) => destination.enabled).map((destination) => destination.id);
   if (enabledIds.length > 0) {
     return Result.succeed({ kind: "destinations", destinationIds: enabledIds });
   }
-  const maybeChainId = yield* findFirstEscalationChainId({
-    token,
-    doing: `creating Maple monitor "${monitorName}" (listing escalation chains)`,
-  });
+  const maybeChainId = yield* findFirstEscalationChainId({ token, doing: `creating Maple monitor "${monitorName}" (listing escalation chains)` });
   if (Option.isSome(maybeChainId)) {
     return Result.succeed({ kind: "escalationChain", escalationChainId: maybeChainId.value });
   }
@@ -507,14 +463,9 @@ function* resolveRuleRouting({
   if (Option.isSome(maybeDisabled)) {
     return Result.succeed({ kind: "destinations", destinationIds: [maybeDisabled.value.id] });
   }
-  const created = yield* createDefaultEmailDestination({
-    token,
-    doing: `creating Maple monitor "${monitorName}" (creating default alert destination)`,
-  });
+  const created = yield* createDefaultEmailDestination({ token, doing: `creating Maple monitor "${monitorName}" (creating default alert destination)` });
   if (Result.isFailure(created)) {
-    return Result.fail(
-      `Maple requires at least one alert destination or escalation chain to create a monitor (${created.failure}). Configure one in Maple and retry.`,
-    );
+    return Result.fail(`Maple requires an alert destination or escalation chain (${created.failure}). Configure one in Maple and retry.`);
   }
   return Result.succeed({ kind: "destinations", destinationIds: [created.success] });
 }
@@ -554,21 +505,8 @@ export function* create({
   const severity: MonitorSeverity = Option.getOrElse(Option.fromUndefinedOr(spec.severity), () => "warning");
   const routingFields =
     routing.success.kind === "destinations"
-      ? {
-          severity,
-          threshold: threshold.success,
-          destination_ids: routing.success.destinationIds,
-        }
-      : {
-          thresholds: [
-            {
-              severity,
-              value: threshold.success,
-              destination_ids: [],
-              escalation_chain_id: routing.success.escalationChainId,
-            },
-          ],
-        };
+      ? { severity, threshold: threshold.success, destination_ids: routing.success.destinationIds }
+      : { thresholds: [{ severity, value: threshold.success, destination_ids: [], escalation_chain_id: routing.success.escalationChainId }] };
   const body = {
     name: name.success,
     notes: spec.message,
