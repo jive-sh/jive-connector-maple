@@ -160,6 +160,27 @@ function decodeTimeRange(range: typeof V2TimeRangeSchema.Type): DashboardTimeRan
   };
 }
 
+/** Maps a provider `DashboardPanelType` to Maple's PromQL/raw-SQL `display_type` wire value, matching `@maple/widgets`. */
+export function promqlDisplayTypeFor(panelType: DashboardPanelType): Option.Option<string> {
+  switch (panelType) {
+    case "line":
+    case "bar":
+    case "area":
+    case "hbar":
+    case "pie":
+    case "table":
+    case "histogram":
+    case "heatmap":
+    case "stat":
+      return Option.some(panelType);
+    case "gauge":
+      return Option.some("stat");
+    case "list":
+    case "markdown":
+      return Option.none();
+  }
+}
+
 /** Maps a provider `DashboardPanelType` to Maple's persisted `visualization` and optional `chart_id`. */
 export function panelTypeToMaple(panelType: DashboardPanelType): { readonly visualization: string; readonly maybeChartId: Option.Option<string> } {
   const visualization = panelType === "line" || panelType === "bar" || panelType === "area" ? "chart" : panelType;
@@ -255,11 +276,20 @@ export function encodeDashboardWidget(namespace: string, widget: DashboardWidget
     if (widget.query.query.trim() === "") {
       return Result.fail(`PromQL widget "${widget.id}" requires a non-empty query.`);
     }
+    const maybeExplicitDisplayType = Option.filter(
+      Option.map(Option.fromUndefinedOr(widget.query.displayType), (value) => value.trim()),
+      (value) => value !== "",
+    );
+    const maybeDisplayType = Option.orElse(maybeExplicitDisplayType, () => promqlDisplayTypeFor(widget.panelType));
+    const isScalar =
+      widget.panelType === "stat" || widget.panelType === "gauge" || Option.exists(maybeDisplayType, (type) => type === "stat" || type === "gauge");
     dataSource = {
       kind: "promql",
       query: widget.query.query,
       ...Option.match(Option.fromUndefinedOr(widget.query.legendFormat), { onNone: () => ({}), onSome: (legend_format) => ({ legend_format }) }),
       ...Option.match(Option.fromUndefinedOr(widget.query.minStepSeconds), { onNone: () => ({}), onSome: (min_step_seconds) => ({ min_step_seconds }) }),
+      ...Option.match(maybeDisplayType, { onNone: () => ({}), onSome: (display_type) => ({ display_type }) }),
+      ...(isScalar ? { transform: { reduce_to_value: { field: "value", aggregate: "first" } } } : {}),
     };
   } else if (widget.query.kind === "raw") {
     if (widget.query.expression.trim() === "") {
@@ -364,6 +394,7 @@ function decodeWidgetQuery(widget: typeof V2WidgetSchema.Type): DashboardWidgetQ
       query: Option.getOrElse(textField(ds, "query"), () => ""),
       ...Option.match(textField(ds, "legend_format"), { onNone: () => ({}), onSome: (legendFormat) => ({ legendFormat }) }),
       ...Option.match(numberField(ds, "min_step_seconds"), { onNone: () => ({}), onSome: (minStepSeconds) => ({ minStepSeconds }) }),
+      ...Option.match(textField(ds, "display_type"), { onNone: () => ({}), onSome: (displayType) => ({ displayType }) }),
     };
   }
   if (kind === "raw_sql") {

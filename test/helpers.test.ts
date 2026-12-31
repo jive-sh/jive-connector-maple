@@ -3,7 +3,7 @@ import { Effect, Option, Result } from "effect";
 import { credentialFor, needsIngestSource, resourcesCoveredBy } from "../src/credential";
 import { mapleIdentity } from "../src/identity";
 import { errorDetailOf, unexpected } from "../src/component/maple/answers";
-import { encodeDashboardVariable, encodeDashboardWidget, encodeTimeRange, panelTypeToMaple } from "../src/component/maple/dashboards";
+import { encodeDashboardVariable, encodeDashboardWidget, encodeTimeRange, panelTypeToMaple, promqlDisplayTypeFor } from "../src/component/maple/dashboards";
 import {
   buildMapleRuleQueryFields,
   quoteWhereClauseValue,
@@ -704,6 +704,21 @@ describe("monitor validation and query_builder_draft", () => {
 });
 
 describe("dashboard encoding", () => {
+  test("maps panel types to Maple PromQL display_type values", () => {
+    expect(promqlDisplayTypeFor("line")).toEqual(Option.some("line"));
+    expect(promqlDisplayTypeFor("bar")).toEqual(Option.some("bar"));
+    expect(promqlDisplayTypeFor("area")).toEqual(Option.some("area"));
+    expect(promqlDisplayTypeFor("hbar")).toEqual(Option.some("hbar"));
+    expect(promqlDisplayTypeFor("pie")).toEqual(Option.some("pie"));
+    expect(promqlDisplayTypeFor("table")).toEqual(Option.some("table"));
+    expect(promqlDisplayTypeFor("histogram")).toEqual(Option.some("histogram"));
+    expect(promqlDisplayTypeFor("heatmap")).toEqual(Option.some("heatmap"));
+    expect(promqlDisplayTypeFor("stat")).toEqual(Option.some("stat"));
+    expect(promqlDisplayTypeFor("gauge")).toEqual(Option.some("stat"));
+    expect(promqlDisplayTypeFor("list")).toEqual(Option.none());
+    expect(promqlDisplayTypeFor("markdown")).toEqual(Option.none());
+  });
+
   test("maps panel types to Maple visualization and chart_id", () => {
     expect(panelTypeToMaple("line")).toEqual({ visualization: "chart", maybeChartId: Option.some("query-builder-line") });
     expect(panelTypeToMaple("bar")).toEqual({ visualization: "chart", maybeChartId: Option.some("query-builder-bar") });
@@ -772,9 +787,125 @@ describe("dashboard encoding", () => {
           kind: "promql",
           query: "avg by (step, repo) (jive_ci_step_duration_ms)",
           legend_format: "{{repo}} / {{step}}",
+          display_type: "bar",
         },
         display: { title: "CI Step P95", chart_id: "query-builder-bar" },
         layout: { x: 6, y: 0, w: 6, h: 6 },
+      }),
+    );
+
+    const promqlHbarDefault = encodeDashboardWidget("cicd", {
+      id: "w-hbar-default",
+      title: "Hook p95 Duration",
+      panelType: "hbar",
+      unit: "duration_ms",
+      layout: { x: 0, y: 0, w: 6, h: 6 },
+      query: {
+        kind: "promql",
+        query: 'histogram_quantile(0.95, sum by (le, step) (sum_over_time(ci_step_duration_bucket{service_name="cicd"}[$__range])))',
+        legendFormat: "{{step}}",
+      },
+    });
+    expect(promqlHbarDefault).toEqual(
+      Result.succeed({
+        id: "w-hbar-default",
+        visualization: "hbar",
+        data_source: {
+          kind: "promql",
+          query: 'histogram_quantile(0.95, sum by (le, step) (sum_over_time(ci_step_duration_bucket{service_name="cicd"}[$__range])))',
+          legend_format: "{{step}}",
+          display_type: "hbar",
+        },
+        display: { title: "Hook p95 Duration", chart_id: "query-builder-hbar", unit: "duration_ms" },
+        layout: { x: 0, y: 0, w: 6, h: 6 },
+      }),
+    );
+
+    const promqlExplicitDisplay = encodeDashboardWidget("cicd", {
+      id: "w-prom-explicit",
+      title: "Custom Display",
+      panelType: "hbar",
+      layout: { x: 0, y: 6, w: 6, h: 6 },
+      query: { kind: "promql", query: "sum by (step) (ci_step_runs)", displayType: "table" },
+    });
+    expect(promqlExplicitDisplay).toEqual(
+      Result.succeed({
+        id: "w-prom-explicit",
+        visualization: "hbar",
+        data_source: {
+          kind: "promql",
+          query: "sum by (step) (ci_step_runs)",
+          display_type: "table",
+        },
+        display: { title: "Custom Display", chart_id: "query-builder-hbar" },
+        layout: { x: 0, y: 6, w: 6, h: 6 },
+      }),
+    );
+
+    const promqlBlankDisplayFallback = encodeDashboardWidget("cicd", {
+      id: "w-prom-blank",
+      title: "Blank Fallback",
+      panelType: "hbar",
+      layout: { x: 6, y: 6, w: 6, h: 6 },
+      query: { kind: "promql", query: "sum by (step) (ci_step_runs)", displayType: "   " },
+    });
+    expect(promqlBlankDisplayFallback).toEqual(
+      Result.succeed({
+        id: "w-prom-blank",
+        visualization: "hbar",
+        data_source: {
+          kind: "promql",
+          query: "sum by (step) (ci_step_runs)",
+          display_type: "hbar",
+        },
+        display: { title: "Blank Fallback", chart_id: "query-builder-hbar" },
+        layout: { x: 6, y: 6, w: 6, h: 6 },
+      }),
+    );
+
+    const promqlStatWidget = encodeDashboardWidget("cicd", {
+      id: "w-prom-stat",
+      title: "CI Failure Rate",
+      panelType: "stat",
+      unit: "percent_100",
+      layout: { x: 0, y: 12, w: 3, h: 4 },
+      query: { kind: "promql", query: '100 * sum(sum_over_time(ci_step_runs{outcome="failure"}[$__range])) / sum(sum_over_time(ci_step_runs[$__range]))' },
+    });
+    expect(promqlStatWidget).toEqual(
+      Result.succeed({
+        id: "w-prom-stat",
+        visualization: "stat",
+        data_source: {
+          kind: "promql",
+          query: '100 * sum(sum_over_time(ci_step_runs{outcome="failure"}[$__range])) / sum(sum_over_time(ci_step_runs[$__range]))',
+          display_type: "stat",
+          transform: { reduce_to_value: { field: "value", aggregate: "first" } },
+        },
+        display: { title: "CI Failure Rate", unit: "percent_100" },
+        layout: { x: 0, y: 12, w: 3, h: 4 },
+      }),
+    );
+
+    const promqlGaugeWidget = encodeDashboardWidget("cicd", {
+      id: "w-prom-gauge",
+      title: "CI Pass Rate",
+      panelType: "gauge",
+      unit: "percent_100",
+      layout: { x: 3, y: 12, w: 4, h: 6 },
+      query: { kind: "promql", query: '100 * sum(sum_over_time(ci_step_runs{outcome="success"}[$__range])) / sum(sum_over_time(ci_step_runs[$__range]))' },
+    });
+    expect(promqlGaugeWidget).toEqual(
+      Result.succeed({
+        id: "w-prom-gauge",
+        visualization: "gauge",
+        data_source: {
+          kind: "promql",
+          query: '100 * sum(sum_over_time(ci_step_runs{outcome="success"}[$__range])) / sum(sum_over_time(ci_step_runs[$__range]))',
+          display_type: "stat",
+          transform: { reduce_to_value: { field: "value", aggregate: "first" } },
+        },
+        display: { title: "CI Pass Rate", unit: "percent_100" },
+        layout: { x: 3, y: 12, w: 4, h: 6 },
       }),
     );
 

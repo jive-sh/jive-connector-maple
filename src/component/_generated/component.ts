@@ -425,6 +425,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     severity?: "debug" | "info" | "warn" | "error" | "fatal";
                   }
                 | {
+                    displayType?: string;
                     kind: "promql";
                     legendFormat?: string;
                     minStepSeconds?: number;
@@ -532,6 +533,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       severity?: "debug" | "info" | "warn" | "error" | "fatal";
                     }
                   | {
+                      displayType?: string;
                       kind: "promql";
                       legendFormat?: string;
                       minStepSeconds?: number;
@@ -660,6 +662,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       severity?: "debug" | "info" | "warn" | "error" | "fatal";
                     }
                   | {
+                      displayType?: string;
                       kind: "promql";
                       legendFormat?: string;
                       minStepSeconds?: number;
@@ -780,6 +783,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       severity?: "debug" | "info" | "warn" | "error" | "fatal";
                     }
                   | {
+                      displayType?: string;
                       kind: "promql";
                       legendFormat?: string;
                       minStepSeconds?: number;
@@ -904,6 +908,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     severity?: "debug" | "info" | "warn" | "error" | "fatal";
                   }
                 | {
+                    displayType?: string;
                     kind: "promql";
                     legendFormat?: string;
                     minStepSeconds?: number;
@@ -1013,6 +1018,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       severity?: "debug" | "info" | "warn" | "error" | "fatal";
                     }
                   | {
+                      displayType?: string;
                       kind: "promql";
                       legendFormat?: string;
                       minStepSeconds?: number;

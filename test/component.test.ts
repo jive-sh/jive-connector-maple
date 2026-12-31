@@ -1722,6 +1722,73 @@ describe("dashboards", () => {
     expect(await call("dashboards:get", { id: created.id })).toEqual({ status: "missing" });
   });
 
+  test("encode and decode display_type on PromQL widgets across create and get", async () => {
+    const p95Query = 'histogram_quantile(0.95, sum by (le, step) (sum_over_time(ci_step_duration_bucket{service_name="prod"}[$__range])))';
+    const avgQuery = [
+      'sum by (step) (sum_over_time(ci_step_duration_sum{service_name="prod"}[$__range]))',
+      'sum by (step) (sum_over_time(ci_step_duration_count{service_name="prod"}[$__range]))',
+    ].join(" / ");
+    const created = dashboardIn(
+      await call("dashboards:create", {
+        spec: {
+          ...SPEC,
+          widgets: [
+            {
+              id: "w-prom-hbar-explicit",
+              title: "Hook p95 Duration",
+              panelType: "hbar",
+              unit: "duration_ms",
+              layout: { x: 0, y: 0, w: 6, h: 6 },
+              query: {
+                kind: "promql",
+                query: p95Query,
+                legendFormat: "{{step}}",
+                displayType: "hbar",
+              },
+            },
+            {
+              id: "w-prom-hbar-default",
+              title: "Hook Avg Duration",
+              panelType: "hbar",
+              unit: "duration_ms",
+              layout: { x: 6, y: 0, w: 6, h: 6 },
+              query: {
+                kind: "promql",
+                query: avgQuery,
+                legendFormat: "{{step}}",
+              },
+            },
+          ],
+        },
+      }),
+    );
+    expect(maple.bodies("POST", "/v2/dashboards")).toMatchObject([
+      {
+        widgets: [
+          {
+            id: "w-prom-hbar-explicit",
+            visualization: "hbar",
+            data_source: { kind: "promql", display_type: "hbar" },
+          },
+          {
+            id: "w-prom-hbar-default",
+            visualization: "hbar",
+            data_source: { kind: "promql", display_type: "hbar" },
+          },
+        ],
+      },
+    ]);
+    expect(await call("dashboards:get", { id: created.id })).toMatchObject({
+      status: "found",
+      resource: {
+        widgets: [
+          { id: "w-prom-hbar-explicit", panelType: "hbar", query: { kind: "promql", displayType: "hbar" } },
+          { id: "w-prom-hbar-default", panelType: "hbar", query: { kind: "promql", displayType: "hbar" } },
+        ],
+      },
+    });
+  });
+
   test("refuse empty names or invalid widget queries before calling Maple", async () => {
     expect(await call("dashboards:create", { spec: { ...SPEC, name: "   " } })).toEqual({
       status: "refused",
