@@ -8,7 +8,7 @@ A public Jive connector for [Maple](https://maple.dev), implementing `jive-resou
 
 - **Metrics (`metrics` module / `observability.metric`):**
   - `list`, `get` via Maple `/v2/metrics`
-  - `ingest`, `ingestBatch` via Maple OTLP/HTTP JSON (`POST /v1/metrics` authenticated with the connection's sealed managed source token)
+  - `ingest`, `ingestBatch` via Maple OTLP/HTTP JSON (`POST /v1/metrics` authenticated with the connection's sealed managed source token; histogram samples populate unit-aware `explicitBounds` for `ms`, `s`, and default OTel bounds along with non-cumulative `bucketCounts`, `min`, and `max` so `histogram_quantile` works)
   - `query` via Maple `POST /v2/metrics/timeseries` (single-metric queries with optional single attribute grouping) and `POST /v2/metrics/prometheus/api/v1/query_range` (filtered or multi-key grouped queries scoped by `service_name`, aggregated over the step window with `*_over_time`, and using `_bucket`/`_count`/`_sum` for histograms; `service_name`/`service.name` filter keys are reserved for namespace scoping and `min`/`max` are unsupported on PromQL histogram queries)
   - `create`, `update`, `remove` return `refused` because metrics are created implicitly on ingest
 - **Monitors (`monitors` module / `observability.monitor`):**
@@ -43,7 +43,7 @@ Set the component environment variable `MAPLE_REGION` to `"eu"` (or pass `inputs
 - **Session validation:** Before sealing, the connector reads `GET /api/auth/session` and rejects namespace-limited custom roles (`namespaces !== undefined`) or accounts lacking the required permissions for the requested resources.
 - **Managed OTLP token source:** When `metric` or `log` is requested, the connector automatically creates one reusable private token source (`POST /v2/sources`, `platform: "opentelemetry"`, `allowed_signals: ["metrics", "logs"]`) and seals both the CLI API key and the source secret inside the component under `CONNECTION_KEY`.
 - **Zero credentials leaked outside the org Convex server:** `connection.issue` always returns `unavailable` — CI pipelines and callers invoke observability resource actions directly through the organization's Convex server with zero GitHub Actions secrets. Both `apiKey` and `sourceSecret` are registered with `secretsOf` so `jive-abstract-connector` scrubs them from any failure message.
-- **Rollback and disconnect cleanup:** Any failure during sign-in setup deletes any newly created source and revokes the CLI session (`DELETE /api/auth/cli/session`). Disconnecting a connection best-effort deletes the managed source (`DELETE /v2/sources/:id`, ignoring 404) and revokes the CLI session.
+- **Rollback and disconnect cleanup:** During sign-in setup, the managed source's `id` is decoded before its `secret`, so any subsequent failure (including a missing/empty source secret) deletes the newly created source (`DELETE /v2/sources/:id`) before revoking the CLI session (`DELETE /api/auth/cli/session`); if not even the `id` can be read, the refusal warns that a source named `"Jive observability"` may remain. Disconnecting a connection best-effort deletes the managed source (`DELETE /v2/sources/:id`, ignoring 404) and revokes the CLI session.
 - **Token lifetime:** Maple CLI API keys expire after 90 days and cannot be refreshed (`refreshable: false`); reconnect via device sign-in when expired.
 
 ## Account status

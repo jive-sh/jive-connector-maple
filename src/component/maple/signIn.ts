@@ -3,7 +3,7 @@ import type { DeviceCodeGrant } from "jive-abstract-connector";
 import { needsIngestSource, resourcesCoveredBy, type RequestedResource } from "../../credential";
 import { DEFAULT_MAPLE_REGION, type MapleRegion } from "../../regions";
 import { decoded, succeeded, unexpected } from "./answers";
-import { mapleFailed, refusal, type MapleFailure } from "./failure";
+import { MANAGED_SOURCE_NAME, mapleFailed, refusal, type MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
 
 /** Maple CLI API keys expire after 90 days and cannot be refreshed. */
@@ -89,13 +89,9 @@ const OrganizationResponse = Schema.fromJsonString(
   }),
 );
 
-/** Snake_case response of `POST /v2/sources`. */
-const CreatedSourceResponse = Schema.fromJsonString(
-  Schema.Struct({
-    id: Schema.NonEmptyString,
-    secret: Schema.NonEmptyString,
-  }),
-);
+/** Snake_case response of `POST /v2/sources`, decoded id-first so a missing secret still cleans up the created source. */
+const CreatedSourceIdResponse = Schema.fromJsonString(Schema.Struct({ id: Schema.NonEmptyString }));
+const CreatedSourceSecretResponse = Schema.fromJsonString(Schema.Struct({ secret: Schema.NonEmptyString }));
 
 export const blobOfDeviceSignIn = (input: { readonly deviceCode: string; readonly region: MapleRegion }): string => JSON.stringify(input);
 
@@ -281,7 +277,7 @@ export function* exchange({
         method: "POST",
         path: ["sources"],
         maybeBody: Option.some({
-          name: "Jive observability",
+          name: MANAGED_SOURCE_NAME,
           description: "Managed by jive-connector-maple",
           platform: "opentelemetry",
           allowed_signals: ["metrics", "logs"],
@@ -290,16 +286,24 @@ export function* exchange({
       if (!succeeded(sourceAnswer)) {
         return yield* unexpected({ answer: sourceAnswer, doing: "creating the Maple OTLP source" }, Option.some("sourceCreationFailed"));
       }
-      const created = yield* decoded(
+      const createdId = yield* decoded(
         {
-          schema: CreatedSourceResponse,
+          schema: CreatedSourceIdResponse,
+          answer: sourceAnswer,
+          doing: "creating the Maple OTLP source",
+        },
+        Option.some("sourceUnreadable"),
+      );
+      maybeCreatedSourceId = Option.some(createdId.id);
+      const createdSecret = yield* decoded(
+        {
+          schema: CreatedSourceSecretResponse,
           answer: sourceAnswer,
           doing: "creating the Maple OTLP source",
         },
         Option.some("sourceCreationFailed"),
       );
-      maybeCreatedSourceId = Option.some(created.id);
-      maybeSourceSecret = Option.some(created.secret);
+      maybeSourceSecret = Option.some(createdSecret.secret);
     }
 
     // 3. Fetch organization metadata for the connection's account identity.

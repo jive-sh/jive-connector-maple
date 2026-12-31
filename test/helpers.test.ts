@@ -5,9 +5,14 @@ import { mapleIdentity } from "../src/identity";
 import { encodeDashboardVariable, encodeDashboardWidget, encodeTimeRange, panelTypeToMaple } from "../src/component/maple/dashboards";
 import { buildMapleRuleQueryFields, quoteWhereClauseValue, validateNamespaceTag, validateWindowSeconds } from "../src/component/maple/monitors";
 import {
+  HISTOGRAM_BOUNDS_DEFAULT,
+  HISTOGRAM_BOUNDS_MS,
+  HISTOGRAM_BOUNDS_SECONDS,
+  bucketCountsForValue,
   buildOtlpLogsPayload,
   buildOtlpMetricsPayload,
   checkOtlpPartialSuccess,
+  histogramBoundsForUnit,
   otlpSeverityToLogSeverity,
   toUnixNanoString,
 } from "../src/component/maple/otlp";
@@ -105,8 +110,10 @@ describe("OTLP/HTTP JSON builders", () => {
           timeUnixNano: "1700000002000000000",
           count: "1",
           sum: 120.5,
-          bucketCounts: ["1"],
-          explicitBounds: [],
+          min: 120.5,
+          max: 120.5,
+          bucketCounts: ["0", "0", "0", "0", "0", "0", "0", "1", "0", "0", "0", "0", "0", "0", "0", "0"],
+          explicitBounds: [...HISTOGRAM_BOUNDS_DEFAULT],
           attributes: [{ key: "status", value: { stringValue: "200" } }],
         },
       ],
@@ -153,6 +160,74 @@ describe("OTLP/HTTP JSON builders", () => {
         { name: "m", sum: { aggregationTemporality: 1, isMonotonic: true, dataPoints: [point(1), point(3)] } },
         { name: "m", gauge: { dataPoints: [point(2)] } },
       ]),
+    ]);
+  });
+
+  test("selects unit-aware explicit histogram bounds for ms, s, and default units", () => {
+    expect(histogramBoundsForUnit(Option.some("ms"))).toEqual(HISTOGRAM_BOUNDS_MS);
+    expect(histogramBoundsForUnit(Option.some("s"))).toEqual(HISTOGRAM_BOUNDS_SECONDS);
+    expect(histogramBoundsForUnit(Option.some("bytes"))).toEqual(HISTOGRAM_BOUNDS_DEFAULT);
+    expect(histogramBoundsForUnit(Option.none())).toEqual(HISTOGRAM_BOUNDS_DEFAULT);
+    expect(HISTOGRAM_BOUNDS_MS).toEqual([5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000, 30000, 60000, 120000, 300000, 600000, 1800000]);
+    expect(HISTOGRAM_BOUNDS_SECONDS).toEqual([0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10, 30, 60, 120, 300, 600, 1800]);
+    expect(HISTOGRAM_BOUNDS_DEFAULT).toEqual([0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000]);
+
+    const unitlessPayload = buildOtlpMetricsPayload({
+      namespace: "prod",
+      items: [{ name: "request.size", samples: [{ timestamp: 1_700_000_000_000, value: 40, kind: "histogram" }] }],
+    });
+    const unitlessPoints = unitlessPayload.resourceMetrics.flatMap(({ scopeMetrics }) =>
+      scopeMetrics.flatMap(({ metrics }) => metrics.flatMap((metric) => ("histogram" in metric ? metric.histogram.dataPoints : []))),
+    );
+    expect(unitlessPoints).toEqual([
+      {
+        timeUnixNano: "1700000000000000000",
+        count: "1",
+        sum: 40,
+        min: 40,
+        max: 40,
+        bucketCounts: bucketCountsForValue(40, HISTOGRAM_BOUNDS_DEFAULT),
+        explicitBounds: [...HISTOGRAM_BOUNDS_DEFAULT],
+      },
+    ]);
+  });
+
+  test.each([
+    { name: "negative value into bucket 0", unit: "ms", value: -10, bounds: HISTOGRAM_BOUNDS_MS, bucket: 0 },
+    { name: "value below first bound into bucket 0", unit: "ms", value: 2, bounds: HISTOGRAM_BOUNDS_MS, bucket: 0 },
+    { name: "value equal to first bound into bucket 0", unit: "ms", value: 5, bounds: HISTOGRAM_BOUNDS_MS, bucket: 0 },
+    { name: "value equal to interior ms bound", unit: "ms", value: 100, bounds: HISTOGRAM_BOUNDS_MS, bucket: 5 },
+    { name: "value just above interior ms bound", unit: "ms", value: 100.1, bounds: HISTOGRAM_BOUNDS_MS, bucket: 6 },
+    { name: "value equal to last ms bound", unit: "ms", value: 1800000, bounds: HISTOGRAM_BOUNDS_MS, bucket: 19 },
+    { name: "overflow value above last ms bound", unit: "ms", value: 1800001, bounds: HISTOGRAM_BOUNDS_MS, bucket: 20 },
+    { name: "value equal to second bound", unit: "s", value: 0.5, bounds: HISTOGRAM_BOUNDS_SECONDS, bucket: 7 },
+    { name: "overflow value above last second bound", unit: "s", value: 3600, bounds: HISTOGRAM_BOUNDS_SECONDS, bucket: 20 },
+    { name: "zero into default bucket 0", unit: "", value: 0, bounds: HISTOGRAM_BOUNDS_DEFAULT, bucket: 0 },
+    { name: "negative into default bucket 0", unit: "", value: -1, bounds: HISTOGRAM_BOUNDS_DEFAULT, bucket: 0 },
+    { name: "overflow above default bounds", unit: "1", value: 25000, bounds: HISTOGRAM_BOUNDS_DEFAULT, bucket: 15 },
+  ])("places $name", ({ unit, value, bounds, bucket }) => {
+    const counts = bucketCountsForValue(value, bounds);
+    expect(counts).toHaveLength(bounds.length + 1);
+    expect(counts.filter((count) => count === "1")).toHaveLength(1);
+    expect(counts.filter((count) => count === "0")).toHaveLength(bounds.length);
+    expect(counts.indexOf("1")).toBe(bucket);
+
+    const payload = buildOtlpMetricsPayload({
+      namespace: "cicd",
+      items: [{ name: "ci.step.duration", unit, samples: [{ timestamp: 1_700_000_000_000, value, kind: "histogram" }] }],
+    });
+    const metrics = payload.resourceMetrics.flatMap(({ scopeMetrics }) => scopeMetrics.flatMap(({ metrics: list }) => list));
+    const points = metrics.flatMap((metric) => ("histogram" in metric ? metric.histogram.dataPoints : []));
+    expect(points).toEqual([
+      {
+        timeUnixNano: "1700000000000000000",
+        count: "1",
+        sum: value,
+        min: value,
+        max: value,
+        bucketCounts: counts,
+        explicitBounds: [...bounds],
+      },
     ]);
   });
 

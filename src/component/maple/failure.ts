@@ -1,6 +1,9 @@
 import { Data, Option } from "effect";
 import { signInExpired, type SystemError, type SystemFailure } from "jive-abstract-connector";
 
+/** Name given to the managed Maple OTLP token source created during sign-in. */
+export const MANAGED_SOURCE_NAME = "Jive observability";
+
 /**
  * Fixed safe refusal messages for sign-in and connection failures. `jive-abstract-connector` exposes
  * only these declared strings on connect/refresh errors so nothing from a provider response leaks.
@@ -17,6 +20,7 @@ export const REFUSALS = {
   insufficientPermissions: "this Maple account lacks the permissions required for the requested observability resources",
   organizationFailed: "Maple could not identify the organization for this sign-in",
   sourceCreationFailed: "Maple could not create the managed OTLP source for metric and log ingestion",
+  sourceUnreadable: `Maple created the managed OTLP source, but its response could not be read; a source named "${MANAGED_SOURCE_NAME}" may remain`,
 } as const satisfies Readonly<Record<string, string>>;
 
 export type RefusalCode = keyof typeof REFUSALS;

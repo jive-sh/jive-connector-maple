@@ -4,6 +4,43 @@ import { mapleFailed, type MapleFailure } from "./failure";
 
 export const OTLP_SCOPE_NAME = "jive-connector-maple";
 
+/** Default OpenTelemetry explicit histogram bucket upper bounds for non-duration or unitless metrics. */
+export const HISTOGRAM_BOUNDS_DEFAULT: ReadonlyArray<number> = [0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000];
+
+/** Explicit histogram bucket upper bounds (in ms) from 5ms up to 30m for millisecond-unit metrics. */
+export const HISTOGRAM_BOUNDS_MS: ReadonlyArray<number> = [...HISTOGRAM_BOUNDS_DEFAULT.slice(1), 30000, 60000, 120000, 300000, 600000, 1800000];
+
+/** Explicit histogram bucket upper bounds (in s) from 5ms up to 30m for second-unit metrics. */
+export const HISTOGRAM_BOUNDS_SECONDS: ReadonlyArray<number> = HISTOGRAM_BOUNDS_MS.map((ms) => ms / 1000);
+
+/** Selects explicit histogram bucket upper bounds appropriate for the metric's unit. */
+export function histogramBoundsForUnit(maybeUnit: Option.Option<string>): ReadonlyArray<number> {
+  return Option.match(maybeUnit, {
+    onNone: () => HISTOGRAM_BOUNDS_DEFAULT,
+    onSome: (unit) => {
+      switch (unit) {
+        case "ms":
+          return HISTOGRAM_BOUNDS_MS;
+        case "s":
+          return HISTOGRAM_BOUNDS_SECONDS;
+        default:
+          return HISTOGRAM_BOUNDS_DEFAULT;
+      }
+    },
+  });
+}
+
+/** Non-cumulative OTLP `bucketCounts` placing one observation in the first bucket with `value <= bound`, or `+Inf` overflow. */
+export function bucketCountsForValue(value: number, bounds: ReadonlyArray<number>): Array<string> {
+  const found = bounds.findIndex((bound) => value <= bound);
+  const bucketIndex = found === -1 ? bounds.length : found;
+  const counts: Array<string> = [];
+  for (let index = 0; index <= bounds.length; index += 1) {
+    counts.push(index === bucketIndex ? "1" : "0");
+  }
+  return counts;
+}
+
 /** Canonical OTLP severity numbers and texts matching `LogSeverity`. */
 export const LOG_SEVERITY_TO_OTLP: Readonly<Record<LogSeverity, { readonly number: number; readonly text: string }>> = {
   debug: { number: 5, text: "DEBUG" },
@@ -47,24 +84,28 @@ const toNumberDataPoint = (sample: MetricSample) => ({
   ...attributesField(Option.fromUndefinedOr(sample.attributes)),
 });
 
-const toHistogramDataPoint = (sample: MetricSample) => ({
+const toHistogramDataPoint = (bounds: ReadonlyArray<number>) => (sample: MetricSample) => ({
   timeUnixNano: toUnixNanoString(sample.timestamp),
   count: "1",
   sum: sample.value,
-  bucketCounts: ["1"],
-  explicitBounds: [],
+  min: sample.value,
+  max: sample.value,
+  bucketCounts: bucketCountsForValue(sample.value, bounds),
+  explicitBounds: [...bounds],
   ...attributesField(Option.fromUndefinedOr(sample.attributes)),
 });
 
 /** The field an OTLP metric of that kind holds its data points in. */
-function dataOf(kind: MetricKind, samples: ReadonlyArray<MetricSample>) {
+function dataOf(kind: MetricKind, samples: ReadonlyArray<MetricSample>, maybeUnit: Option.Option<string>) {
   switch (kind) {
     case "gauge":
       return { gauge: { dataPoints: samples.map(toNumberDataPoint) } };
     case "counter":
       return { sum: { aggregationTemporality: 1, isMonotonic: true, dataPoints: samples.map(toNumberDataPoint) } };
-    case "histogram":
-      return { histogram: { aggregationTemporality: 1, dataPoints: samples.map(toHistogramDataPoint) } };
+    case "histogram": {
+      const bounds = histogramBoundsForUnit(maybeUnit);
+      return { histogram: { aggregationTemporality: 1, dataPoints: samples.map(toHistogramDataPoint(bounds)) } };
+    }
   }
 }
 
@@ -77,6 +118,7 @@ const toOtlpMetrics = (item: MetricBatchItem) => {
     ...dataOf(
       kind,
       item.samples.filter((sample) => sample.kind === kind),
+      maybeUnit,
     ),
   }));
 };

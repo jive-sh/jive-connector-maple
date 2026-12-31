@@ -228,6 +228,7 @@ describe("a sign-in is refused, and what it made is undone,", () => {
   const REFUSED = "Maple refused the sign-in";
   const UNUSABLE = "Maple couldn't be reached, or answered something its API doesn't describe";
   const NO_SOURCE = "Maple could not create the managed OTLP source for metric and log ingestion";
+  const UNREADABLE_SOURCE = 'Maple created the managed OTLP source, but its response could not be read; a source named "Jive observability" may remain';
   const NO_ORGANIZATION = "Maple could not identify the organization for this sign-in";
   const session = (changes: Json) => answering({ ...new FakeMaple().session, ...changes });
 
@@ -299,7 +300,10 @@ describe("a sign-in is refused, and what it made is undone,", () => {
       sources: 0,
     },
     { name: "when Maple makes no source", route: "POST /v2/sources", answer: answering({ id: "src_1", secret: "s" }, 403), reason: NO_SOURCE, sources: 0 },
-    { name: "when the source has no secret", route: "POST /v2/sources", answer: answering({ id: "src_1", secret: "" }), reason: NO_SOURCE, sources: 0 },
+    { name: "when the source has no secret", route: "POST /v2/sources", answer: answering({ id: "src_1", secret: "" }), reason: NO_SOURCE, sources: 1 },
+    { name: "when the source omits its secret", route: "POST /v2/sources", answer: answering({ id: "src_1" }), reason: NO_SOURCE, sources: 1 },
+    { name: "when the source has no id", route: "POST /v2/sources", answer: answering({ id: "", secret: "s" }), reason: UNREADABLE_SOURCE, sources: 0 },
+    { name: "when the source answer can't be read", route: "POST /v2/sources", answer: text("not json"), reason: UNREADABLE_SOURCE, sources: 0 },
     {
       name: "when the organization can't be asked for",
       route: "GET /v2/organization",
@@ -311,7 +315,9 @@ describe("a sign-in is refused, and what it made is undone,", () => {
   ])("$name", async ({ route, answer, reason, sources }) => {
     maple.answers.set(route, answer);
     expect(await connect()).toEqual({ status: "refused", reason: `connecting failed: ${reason}` });
-    expect(deletedSources()).toEqual(["/v2/sources/src_1"].slice(0, sources));
+    const expectedSources = ["/v2/sources/src_1"].slice(0, sources);
+    expect(deletedSources()).toEqual(expectedSources);
+    expect(maple.seen.filter(({ method }) => method === "DELETE").map(({ path }) => path)).toEqual([...expectedSources, "/api/auth/cli/session"]);
     expect(revoked()).toEqual([`Bearer ${API_KEY}`]);
   });
 
@@ -676,6 +682,7 @@ describe("metrics", () => {
     );
     expect(last(sentMetrics)).toContain('"metrics":[{"name":"a","gauge":');
     expect(last(sentMetrics)).toContain('{"name":"b","unit":"ms","histogram":');
+    expect(last(sentMetrics)).toContain('"explicitBounds":[5,10,25,50,75,100,250,500,750,1000,2500,5000,7500,10000,30000,60000,120000,300000,600000,1800000]');
     expect(last(sentMetrics)).not.toContain('"none"');
   });
 
