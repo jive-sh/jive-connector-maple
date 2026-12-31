@@ -17,6 +17,7 @@ A public Jive connector for [Maple](https://maple.dev), implementing `jive-resou
   - `windowSeconds` validated as a whole number of minutes in `60..86400` (`1..1440` minutes); monitor names trimmed/validated non-empty, thresholds validated finite, and metric names validated non-empty
   - `status` composing Maple's rule, latest incident, active silences, and latest check into `ok | warn | alert | noData`
   - `mute` and `unmute` via Maple `/v2/alerts/silences` and `/v2/alerts/silences/:id/end`
+  - Returns the live alert-rule web URL (`${appUrl}/alerts/rules/<uuid>`, decoded from Maple's `alrt_...` v2 public ID while keeping `id` and `immutableId` as the v2 public ID) on every read, create, and update
 - **Logs (`logs` module / `observability.log`):**
   - `list`, `get` via Maple `POST /v2/logs/breakdown` and `POST /v2/logs/search`
   - `ingest` via Maple OTLP/HTTP JSON (`POST /v1/logs` with canonical OTLP severity numbers `5/9/13/17/21`)
@@ -25,7 +26,7 @@ A public Jive connector for [Maple](https://maple.dev), implementing `jive-resou
 - **Dashboards (`dashboards` module / `observability.dashboard`):**
   - `create`, `get`, `list`, `update`, `remove` via Maple `/v2/dashboards` and `/v2/dashboards/:id`, namespace-scoped with `ns:<namespace>` tags
   - Supports relative/absolute `timeRange`, `refreshIntervalSeconds`, collapsible/tabbed `sections`, metric/PromQL/custom `variables`, typed query-builder/PromQL/raw-SQL/markdown `widgets`, and optimistic concurrency via `expectedVersion`
-  - Returns the live dashboard web URL (`${appUrl}/dashboards/<id>`) on every read, create, and update
+  - Returns the live dashboard web URL (`${appUrl}/dashboards/<uuid>`, decoded from Maple's `dash_...` v2 public ID while keeping `id` and `immutableId` as the v2 public ID) on every read, create, and update
 
 ## Regional support (US & EU)
 

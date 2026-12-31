@@ -25,6 +25,7 @@ import {
   toUnixNanoString,
 } from "../src/component/maple/otlp";
 import { buildPromqlQuery, escapePromqlString, parsePrometheusMatrix, toPromqlLabelName } from "../src/component/maple/promql";
+import { MAX_PUBLIC_ID_BODY_LENGTH, decodeMaplePublicId, type MaplePublicIdPrefix } from "../src/component/maple/publicId";
 import { MAPLE_ORIGINS } from "../src/regions";
 import { wire } from "./fake-maple";
 
@@ -807,5 +808,57 @@ describe("dashboard encoding", () => {
       start_time: "2023-11-14T22:13:20.000Z",
       end_time: "2023-11-14T23:13:20.000Z",
     });
+  });
+});
+
+describe("Maple public ID decoding", () => {
+  interface PublicIdVector {
+    readonly name: string;
+    readonly prefix: MaplePublicIdPrefix;
+    readonly publicId: string;
+    readonly expected: string;
+  }
+
+  const uuidVectors: ReadonlyArray<PublicIdVector> = [
+    { name: "dashboard golden vector 1", prefix: "dash", publicId: "dash_miazoavsuR2u3ZQ2WYTADC", expected: "6a208bf8-a5d0-46bd-b6c8-55f8e786ece7" },
+    { name: "dashboard golden vector 2", prefix: "dash", publicId: "dash_bphpGvP9aiE7yrMsqSiEta", expected: "19ffd327-0fc3-43ae-9505-aac621c016fb" },
+    { name: "alert rule UUID vector 1", prefix: "alrt", publicId: "alrt_miazoavsuR2u3ZQ2WYTADC", expected: "6a208bf8-a5d0-46bd-b6c8-55f8e786ece7" },
+    { name: "alert rule UUID vector 2", prefix: "alrt", publicId: "alrt_bphpGvP9aiE7yrMsqSiEta", expected: "19ffd327-0fc3-43ae-9505-aac621c016fb" },
+  ];
+  test.each(uuidVectors)("decodes mode 0x01 UUID for $name", ({ prefix, publicId, expected }) => {
+    expect(decodeMaplePublicId(prefix, publicId)).toBe(expected);
+  });
+
+  const utf8Vectors: ReadonlyArray<PublicIdVector> = [
+    { name: "single ASCII byte", prefix: "dash", publicId: "dash_BW", expected: "a" },
+    { name: "multi-byte ASCII string", prefix: "dash", publicId: "dash_oui", expected: "hi" },
+    { name: "multi-byte UTF-8 character", prefix: "alrt", publicId: "alrt_vrU", expected: "é" },
+  ];
+  test.each(utf8Vectors)("decodes mode 0x02 UTF-8 for $name", ({ prefix, publicId, expected }) => {
+    expect(decodeMaplePublicId(prefix, publicId)).toBe(expected);
+  });
+
+  interface PublicIdFallback {
+    readonly name: string;
+    readonly prefix: MaplePublicIdPrefix;
+    readonly publicId: string;
+  }
+
+  const fallbacks: ReadonlyArray<PublicIdFallback> = [
+    { name: "raw UUID passthrough for dashboard", prefix: "dash", publicId: "6a208bf8-a5d0-46bd-b6c8-55f8e786ece7" },
+    { name: "raw UUID passthrough for alert rule", prefix: "alrt", publicId: "19ffd327-0fc3-43ae-9505-aac621c016fb" },
+    { name: "mismatched prefix (alrt passed as dash)", prefix: "dash", publicId: "alrt_miazoavsuR2u3ZQ2WYTADC" },
+    { name: "mismatched prefix (dash passed as alrt)", prefix: "alrt", publicId: "dash_miazoavsuR2u3ZQ2WYTADC" },
+    { name: "empty base58 body", prefix: "dash", publicId: "dash_" },
+    { name: "body exceeding max length", prefix: "dash", publicId: `dash_${"2".repeat(MAX_PUBLIC_ID_BODY_LENGTH + 1)}` },
+    { name: "invalid base58 alphabet characters", prefix: "dash", publicId: "dash_0OIl" },
+    { name: "single decoded byte", prefix: "dash", publicId: "dash_2" },
+    { name: "leading zero mode byte", prefix: "dash", publicId: "dash_11" },
+    { name: "UUID mode with wrong byte length", prefix: "dash", publicId: "dash_76" },
+    { name: "UTF-8 mode with invalid byte sequence", prefix: "dash", publicId: "dash_EE" },
+    { name: "unknown mode byte", prefix: "alrt", publicId: "alrt_Fv" },
+  ];
+  test.each(fallbacks)("falls back to input unchanged for $name", ({ prefix, publicId }) => {
+    expect(decodeMaplePublicId(prefix, publicId)).toBe(publicId);
   });
 });

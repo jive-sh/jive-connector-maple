@@ -19,6 +19,7 @@ import { partOf } from "./call";
 import type { MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
 import { namespaceTag, quoteWhereClauseValue, validateNamespaceTag } from "./monitors";
+import { decodeMaplePublicId } from "./publicId";
 
 const LIST_LIMIT = 100;
 const MAX_LIST_PAGES = 20;
@@ -512,7 +513,7 @@ function toDashboardResource({
     variables,
     widgets,
     version: dashboard.version,
-    url: `${appUrl}/dashboards/${dashboard.id}`,
+    url: `${appUrl}/dashboards/${decodeMaplePublicId("dash", dashboard.id)}`,
   };
 }
 

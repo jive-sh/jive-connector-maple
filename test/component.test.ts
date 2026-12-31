@@ -1274,6 +1274,45 @@ describe("monitors", () => {
     expect(await call("monitors:remove", { id })).toEqual({ status: "missing" });
   });
 
+  test("decode v2 alert rule public IDs to raw UUIDs in web URLs while keeping v2 public IDs for API calls", async () => {
+    const publicId = "alrt_bphpGvP9aiE7yrMsqSiEta";
+    const expectedUrl = `${APP}/alerts/rules/19ffd327-0fc3-43ae-9505-aac621c016fb`;
+    const baseRule = {
+      id: publicId,
+      object: "alert_rule",
+      name: "Encoded alert rule",
+      notes: "",
+      enabled: true,
+      severity: "warning",
+      tags: ["ns:prod"],
+      signal_type: "raw_query",
+      comparator: "gt",
+      threshold: 10,
+      window_minutes: 5,
+      raw_query_sql: "SELECT 1",
+      ...wire('{"query_builder_draft":null,"last_evaluated_at":null}'),
+    };
+    maple.answers.set("POST /v2/alerts/rules", () => {
+      maple.rules.set(publicId, baseRule);
+      return Response.json(baseRule);
+    });
+
+    expect(await create()).toMatchObject({ status: "ready", resource: { id: `prod/${publicId}`, immutableId: publicId, url: expectedUrl } });
+    expect(await call("monitors:get", { id: `prod/${publicId}` })).toMatchObject({
+      status: "found",
+      resource: { id: `prod/${publicId}`, immutableId: publicId, url: expectedUrl },
+    });
+    expect(await call("monitors:list", { parent: { namespace: "prod" } })).toMatchObject({
+      status: "listed",
+      resources: [{ id: `prod/${publicId}`, immutableId: publicId, url: expectedUrl }],
+    });
+    expect(await call("monitors:update", { id: `prod/${publicId}`, changes: { threshold: 20 } })).toMatchObject({
+      status: "ready",
+      resource: { id: `prod/${publicId}`, immutableId: publicId, threshold: 20, url: expectedUrl },
+    });
+    expect(maple.sent("PATCH", `${RULES}/${publicId}`)).toHaveLength(1);
+  });
+
   describe("say how they are", () => {
     const stateOf = () => call("monitors:status", { id });
     const incident = (changes: Json) => ({ id: "inc_1", rule_id: rule, status: "open", severity: "critical", ...changes });
@@ -1706,5 +1745,44 @@ describe("dashboards", () => {
     const created = dashboardIn(await call("dashboards:create", { spec: SPEC }));
     await allow([{ resourceType: "dashboard", instance: created.id, permission: "read", immutableId: "dash_other" }]);
     expect(await call("dashboards:get", { id: created.id })).toEqual({ status: "missing" });
+  });
+
+  test("decode v2 dashboard public IDs to raw UUIDs in web URLs while keeping v2 public IDs for API calls", async () => {
+    const publicId = "dash_miazoavsuR2u3ZQ2WYTADC";
+    const expectedUrl = `${APP}/dashboards/6a208bf8-a5d0-46bd-b6c8-55f8e786ece7`;
+    const baseDashboard = {
+      id: publicId,
+      object: "dashboard",
+      name: "Encoded Dashboard",
+      ...wire('{"description":null,"refresh_interval_seconds":null}'),
+      tags: ["ns:prod"],
+      time_range: { type: "relative", value: "24h" },
+      sections: [],
+      variables: [],
+      widgets: [],
+      version: 1,
+    };
+    maple.answers.set("POST /v2/dashboards", () => {
+      maple.dashboards.set(publicId, baseDashboard);
+      return Response.json(baseDashboard);
+    });
+
+    expect(await call("dashboards:create", { spec: SPEC })).toMatchObject({
+      status: "ready",
+      resource: { id: `prod/${publicId}`, immutableId: publicId, url: expectedUrl },
+    });
+    expect(await call("dashboards:get", { id: `prod/${publicId}` })).toMatchObject({
+      status: "found",
+      resource: { id: `prod/${publicId}`, immutableId: publicId, url: expectedUrl },
+    });
+    expect(await call("dashboards:list", { parent: { namespace: "prod" } })).toMatchObject({
+      status: "listed",
+      resources: [{ id: `prod/${publicId}`, immutableId: publicId, url: expectedUrl }],
+    });
+    expect(await call("dashboards:update", { id: `prod/${publicId}`, changes: { name: "Renamed Dashboard", expectedVersion: 1 } })).toMatchObject({
+      status: "ready",
+      resource: { id: `prod/${publicId}`, immutableId: publicId, name: "Renamed Dashboard", version: 2, url: expectedUrl },
+    });
+    expect(maple.sent("PATCH", `/v2/dashboards/${publicId}`)).toHaveLength(1);
   });
 });

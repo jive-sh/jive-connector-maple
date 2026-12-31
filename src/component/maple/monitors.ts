@@ -13,6 +13,7 @@ import { PAGE_FIELDS, decoded, errorDetailOf, nextCursorOf, succeeded, unexpecte
 import { partOf, type AnswerOf, type CallOf } from "./call";
 import { mapleFailed, type MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
+import { decodeMaplePublicId } from "./publicId";
 
 const MAX_TAG_LENGTH = 32;
 const MIN_WINDOW_MINUTES = 1;
@@ -371,7 +372,7 @@ function toMonitorResource({ namespace, rule, appUrl }: { readonly namespace: st
     enabled: rule.enabled,
     state: Option.isNone(rule.last_evaluated_at) ? "noData" : "ok",
     ...encodeMutedUntil({ mutedUntil: Option.none() }),
-    url: `${appUrl}/alerts/rules/${rule.id}`,
+    url: `${appUrl}/alerts/rules/${decodeMaplePublicId("alrt", rule.id)}`,
   };
 }
 
