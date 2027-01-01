@@ -727,13 +727,14 @@ export function* list({
   readonly parent: { readonly namespace: string };
 }): Effect.fn.Return<Array<DashboardResource>, MapleFailure, MapleHttp> {
   const http = yield* MapleHttp;
+  const appUrl = http.addresses.app;
   const tag = namespaceTag(namespace);
   return yield* readList({
     ...dashboardList,
     token,
     doing: "listing Maple dashboards",
     mode: "all",
-    select: (data) => data.filter((row) => row.tags.includes(tag)).map((dashboard) => toDashboardResource({ namespace, dashboard, appUrl: http.addresses.app })),
+    select: (data) => data.filter((row) => row.tags.includes(tag)).map((dashboard) => toDashboardResource({ namespace, dashboard, appUrl })),
   });
 }
 
