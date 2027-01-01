@@ -19,7 +19,7 @@ import { PAGE_FIELDS, decoded, nextCursorOf, succeeded, unexpected } from "./ans
 import { partOf } from "./call";
 import { mapleFailed, type MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
-import { namespaceTag, quoteWhereClauseValue, resolveNamespaceInReach, validateNamespaceTag } from "./monitors";
+import { namespaceTag, parseWhereClause, quoteWhereClauseValue, resolveNamespaceInReach, validateNamespaceTag } from "./monitors";
 import { decodeMaplePublicId } from "./publicId";
 
 const LIST_LIMIT = 100;
@@ -247,8 +247,8 @@ export function encodeDashboardWidget(namespace: string, widget: DashboardWidget
     const attrClauses = buildAttributeClauses(Option.fromUndefinedOr(widget.query.filter));
     if (Result.isFailure(attrClauses)) return Result.fail(attrClauses.failure);
     const clauses: Array<string> = [`resource.service.namespace = ${quotedNs.success}`];
-    if (widget.query.search.trim() !== "") {
-      const quotedSearch = quoteWhereClauseValue(widget.query.search.trim());
+    if (widget.query.search !== "") {
+      const quotedSearch = quoteWhereClauseValue(widget.query.search);
       if (Result.isFailure(quotedSearch)) return Result.fail(quotedSearch.failure);
       clauses.push(`body contains ${quotedSearch.success}`);
     }
@@ -420,6 +420,8 @@ function decodeWidgetQuery(widget: typeof V2WidgetSchema.Type): DashboardWidgetQ
       const draft = maybeFirst.value;
       const source = Option.getOrElse(textField(draft, "data_source"), () => "");
       const maybeGroupBy = stringArrayField(draft, "group_by");
+      const parsedWhere = parseWhereClause(Option.getOrElse(textField(draft, "where_clause"), () => ""));
+      const filterField = Object.keys(parsedWhere.filter).length > 0 ? { filter: parsedWhere.filter } : {};
       if (source === "metrics") {
         const aggregation = Option.getOrElse(
           Option.flatMap(textField(draft, "aggregation"), (text) => Arr.findFirst(AGGREGATIONS, (agg) => agg === text)),
@@ -433,6 +435,7 @@ function decodeWidgetQuery(widget: typeof V2WidgetSchema.Type): DashboardWidgetQ
           aggregation,
           ...Option.match(maybeMetricType, { onNone: () => ({}), onSome: (metricType) => ({ metricType }) }),
           ...Option.match(maybeSpaceAggregation, { onNone: () => ({}), onSome: (spaceAggregation) => ({ spaceAggregation }) }),
+          ...filterField,
           ...Option.match(maybeGroupBy, { onNone: () => ({}), onSome: (groupBy) => ({ groupBy }) }),
           ...Option.match(textField(draft, "legend"), { onNone: () => ({}), onSome: (legend) => ({ legend }) }),
           ...Option.match(maybeResultShape, { onNone: () => ({}), onSome: (resultShape) => ({ resultShape }) }),
@@ -441,7 +444,9 @@ function decodeWidgetQuery(widget: typeof V2WidgetSchema.Type): DashboardWidgetQ
       if (source === "logs") {
         return {
           kind: "log",
-          search: "",
+          search: parsedWhere.search,
+          ...Option.match(parsedWhere.maybeSeverity, { onNone: () => ({}), onSome: (severity) => ({ severity }) }),
+          ...filterField,
           ...Option.match(maybeGroupBy, { onNone: () => ({}), onSome: (groupBy) => ({ groupBy }) }),
           ...Option.match(maybeResultShape, { onNone: () => ({}), onSome: (resultShape) => ({ resultShape }) }),
         };

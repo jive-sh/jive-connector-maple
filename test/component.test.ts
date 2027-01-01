@@ -1165,6 +1165,7 @@ describe("monitors", () => {
   test.each([
     { name: "metric", asked: { kind: "metric", metric: "cpu", aggregation: "p95" } },
     { name: "log", asked: { kind: "log", search: "timeout", severity: "error", filter: { service: "checkout", "order.id": "it's 5" } } },
+    { name: "log with quoted AND", asked: { kind: "log", search: "timeout AND retry", filter: { dir: "C:\\logs\\", region: "us" } } },
     { name: "log, with neither text nor severity,", asked: { kind: "log", search: "" } },
     { name: "raw", asked: { kind: "raw", expression: "SELECT count() AS value FROM logs WHERE $__orgFilter AND $__timeFilter(Timestamp)" } },
   ])("of a $name query read back as they were written", async ({ asked }) => {
@@ -1930,6 +1931,137 @@ describe("dashboards", () => {
         ],
       },
     });
+  });
+
+  const FoundDashboardQueries = Schema.Struct({
+    status: Schema.Literal("found"),
+    resource: Schema.Struct({ widgets: Schema.Array(Schema.Struct({ query: Schema.Unknown })) }),
+  });
+  const widgetQueriesIn = (answer: unknown) => reader(FoundDashboardQueries)(answer).resource.widgets.map((widget) => widget.query);
+
+  test("round-trip metric widget filters with spaces, quotes, backslashes, and AND across create and get", async () => {
+    const metricWidgets = [
+      {
+        id: "w-metric-filtered",
+        title: "Filtered Requests",
+        panelType: "line",
+        layout: { x: 0, y: 0, w: 6, h: 6 },
+        query: {
+          kind: "metric",
+          metric: "http.requests",
+          aggregation: "sum",
+          metricType: "sum",
+          resultShape: "timeseries",
+          filter: { "http.route": "/checkout AND /pay", message: 'say "hello" AND retry', path: "\\\\host\\share\\", region: "us east 1" },
+          groupBy: ["status"],
+        },
+      },
+      {
+        id: "w-metric-unfiltered",
+        title: "Unfiltered CPU",
+        panelType: "line",
+        layout: { x: 6, y: 0, w: 6, h: 6 },
+        query: { kind: "metric", metric: "system.cpu", aggregation: "avg", resultShape: "timeseries" },
+      },
+    ];
+    const created = dashboardIn(await call("dashboards:create", { spec: { ...SPEC, widgets: metricWidgets } }));
+    const fetched = await call("dashboards:get", { id: created.id });
+    expect(fetched).toMatchObject({ status: "found", resource: { widgets: metricWidgets } });
+    expect(widgetQueriesIn(fetched)).toEqual(metricWidgets.map((widget) => widget.query));
+  });
+
+  test("round-trip log widget search, all 5 severities, and filters across create and get", async () => {
+    const severities = ["debug", "info", "warn", "error", "fatal"] as const;
+    const logWidgets = [
+      ...severities.map((severity, index) => ({
+        id: `w-log-${severity}`,
+        title: `Logs (${severity})`,
+        panelType: "list",
+        layout: { x: 0, y: index * 4, w: 12, h: 4 },
+        query: {
+          kind: "log",
+          search: `  failed "${severity}" AND retried  `,
+          severity,
+          resultShape: "list",
+          filter: { service: "checkout worker", "error.code": "E_TIMEOUT AND E_RESET", path: "C:\\var\\log" },
+          groupBy: ["service"],
+        },
+      })),
+      {
+        id: "w-log-minimal",
+        title: "All Logs",
+        panelType: "list",
+        layout: { x: 0, y: 20, w: 12, h: 4 },
+        query: { kind: "log", search: "", resultShape: "timeseries" },
+      },
+    ];
+    const created = dashboardIn(await call("dashboards:create", { spec: { ...SPEC, widgets: logWidgets } }));
+    const fetched = await call("dashboards:get", { id: created.id });
+    expect(widgetQueriesIn(fetched)).toEqual(logWidgets.map((widget) => widget.query));
+  });
+
+  test("ignore unrecognized or malformed custom where_clause fragments on dashboards:get without crashing", async () => {
+    const customDashboardId = "dash_custom_where";
+    maple.dashboards.set(customDashboardId, {
+      id: customDashboardId,
+      object: "dashboard",
+      name: "Hand-edited Dashboard",
+      ...wire('{"description":null,"refresh_interval_seconds":null}'),
+      tags: ["ns:prod"],
+      time_range: { type: "relative", value: "24h" },
+      sections: [],
+      variables: [],
+      version: 1,
+      widgets: [
+        {
+          id: "w-custom-metric",
+          visualization: "chart",
+          display: { title: "Custom Metric", chart_id: "query-builder-line" },
+          layout: { x: 0, y: 0, w: 6, h: 6 },
+          data_source: {
+            kind: "query",
+            result_shape: "timeseries",
+            queries: [
+              {
+                id: "q",
+                name: "A",
+                data_source: "metrics",
+                metric_name: "http.requests",
+                aggregation: "sum",
+                where_clause:
+                  'service.name = "prod" AND status_code >= 500 AND (attr.a = "1" OR attr.b = "2") AND attr.msg = \'escaped "AND" \\\\ok\' AND attr.bad = "unterminated',
+              },
+            ],
+          },
+        },
+        {
+          id: "w-custom-log",
+          visualization: "list",
+          display: { title: "Custom Log" },
+          layout: { x: 6, y: 0, w: 6, h: 6 },
+          data_source: {
+            kind: "query",
+            result_shape: "list",
+            queries: [
+              {
+                id: "q",
+                name: "A",
+                data_source: "logs",
+                aggregation: "count",
+                where_clause:
+                  'resource.service.namespace = "prod" AND body contains \'panic "oom" AND crash\' AND severity = "FATAL" AND severity = "unknown" AND custom_fn(x) != 1 AND attr.env = "prod"',
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    const fetched = await call("dashboards:get", { id: `prod/${customDashboardId}` });
+    expect(widgetQueriesIn(fetched)).toEqual([
+      { kind: "metric", metric: "http.requests", aggregation: "sum", resultShape: "timeseries", filter: { msg: 'escaped "AND" \\\\ok' } },
+      { kind: "log", search: 'panic "oom" AND crash', severity: "fatal", resultShape: "list", filter: { env: "prod" } },
+    ]);
   });
 
   test("refuse empty names or invalid widget queries before calling Maple", async () => {

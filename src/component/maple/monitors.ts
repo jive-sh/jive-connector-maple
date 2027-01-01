@@ -314,9 +314,10 @@ type AlertDestination = typeof V2AlertDestinationSchema.Type;
 const AGGREGATIONS = ["avg", "sum", "min", "max", "count", "p95", "p99"] as const;
 const LOG_SEVERITIES = ["debug", "info", "warn", "error", "fatal"] as const;
 
-const SEARCH_CLAUSE = /^body\s+contains\s+(?:"([^"]*)"|'([^']*)'|(\S+))$/i;
-const SEVERITY_CLAUSE = /^severity\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))$/i;
-const ATTRIBUTE_CLAUSE = /^attr\.([A-Za-z0-9_.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))$/;
+const FORBIDDEN_FILTER_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const SEARCH_CLAUSE = /^body\s+contains\s+(?:"([^"]*)"|'([^']*)'|([^\s"']+))$/i;
+const SEVERITY_CLAUSE = /^severity\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))$/i;
+const ATTRIBUTE_CLAUSE = /^attr\.([A-Za-z0-9_.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))$/;
 
 /** The texts `pattern` captured in `clause`, without those of its alternatives that weren't there; [] when it doesn't match. */
 const capturedBy = (pattern: RegExp, clause: string): ReadonlyArray<string> =>
@@ -325,7 +326,37 @@ const capturedBy = (pattern: RegExp, clause: string): ReadonlyArray<string> =>
     onSome: ([_whole, ...groups]) => Arr.getSomes(groups.map((group) => Option.fromUndefinedOr(group))),
   });
 
-function parseWhereClauseAttrs(whereClause: string): {
+// Maple treats backslashes literally. Only the matching quote closes a value.
+// Keep unsupported parenthesized expressions intact so no inner filter leaks out.
+function splitAndClauses(expression: string): Array<string> {
+  const clauses: Array<string> = [];
+  let quote = "";
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < expression.length; index += 1) {
+    const char = expression.charAt(index);
+    if (quote !== "") {
+      if (char === quote) quote = "";
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === "(") {
+      depth += 1;
+    } else if (char === ")") {
+      depth = Math.max(0, depth - 1);
+    } else if (depth === 0 && /\s/.test(char)) {
+      while (/\s/.test(expression.charAt(index + 1))) index += 1;
+      if (expression.slice(index + 1, index + 4).toUpperCase() === "AND" && /\s/.test(expression.charAt(index + 4))) {
+        clauses.push(expression.slice(start, index).trim());
+        index += 4;
+        start = index + 1;
+      }
+    }
+  }
+  clauses.push(expression.slice(start).trim());
+  return clauses;
+}
+
+export function parseWhereClause(whereClause: string): {
   readonly search: string;
   readonly maybeSeverity: Option.Option<LogSeverity>;
   readonly filter: Record<string, string>;
@@ -333,7 +364,7 @@ function parseWhereClauseAttrs(whereClause: string): {
   let search = "";
   let maybeSeverity = Option.none<LogSeverity>();
   const filter: Record<string, string> = {};
-  for (const clause of whereClause.split(/\s+AND\s+/i).map((part) => part.trim())) {
+  for (const clause of splitAndClauses(whereClause)) {
     for (const value of capturedBy(SEARCH_CLAUSE, clause)) search = value;
     for (const value of capturedBy(SEVERITY_CLAUSE, clause)) {
       maybeSeverity = Option.orElse(
@@ -343,7 +374,9 @@ function parseWhereClauseAttrs(whereClause: string): {
     }
     const attribute = capturedBy(ATTRIBUTE_CLAUSE, clause);
     const maybeAttribute = Option.all({ key: Arr.get(attribute, 0), value: Arr.get(attribute, 1) });
-    if (Option.isSome(maybeAttribute)) filter[maybeAttribute.value.key] = maybeAttribute.value.value;
+    if (Option.isSome(maybeAttribute) && !FORBIDDEN_FILTER_KEYS.has(maybeAttribute.value.key)) {
+      filter[maybeAttribute.value.key] = maybeAttribute.value.value;
+    }
   }
   return { search, maybeSeverity, filter };
 }
@@ -352,7 +385,7 @@ function queryOfRule(rule: V2AlertRule): MonitorQuery {
   const { signal_type: signal, query_builder_draft: maybeDraft, raw_query_sql: maybeSql } = rule;
   if (signal === "builder_query" && Option.isSome(maybeDraft)) {
     const textIn = (name: string): Option.Option<string> => Option.filter(Rec.get(maybeDraft.value, name), Predicate.isString);
-    const { search, maybeSeverity, filter } = parseWhereClauseAttrs(Option.getOrElse(textIn("whereClause"), () => ""));
+    const { search, maybeSeverity, filter } = parseWhereClause(Option.getOrElse(textIn("whereClause"), () => ""));
     const filterField = Object.keys(filter).length > 0 ? { filter } : {};
     const maybeDataSource = textIn("dataSource");
     if (Option.contains(maybeDataSource, "metrics")) {
