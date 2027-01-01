@@ -25,9 +25,9 @@ export type MapleSystem = ConnectorSystem<readonly [typeof observability], Maple
 };
 
 /**
- * Maple behind `defineConnector`'s grant and reach gate: one browser device sign-in per Maple
- * organization, serving `observability.metric`, `observability.monitor`, and `observability.log`.
- * Credentials stay sealed inside the component and are never vended to CI runners.
+ * Maple behind `defineConnector`'s ownership and reach gate: one browser device sign-in per Maple
+ * organization, serving `observability.metric`, `observability.monitor`, `observability.log`, and
+ * `observability.dashboard`. Credentials stay sealed inside the component and are never vended to CI runners.
  */
 export function mapleSystem(input: { readonly defaultRegion: () => MapleRegion; readonly addressesFor: (region: MapleRegion) => MapleAddresses }): MapleSystem {
   const provided = <A>(region: MapleRegion, step: () => Effect.fn.Return<A, MapleFailure, MapleHttp>): Effect.Effect<A, MapleFailure> =>
@@ -80,6 +80,7 @@ export function mapleSystem(input: { readonly defaultRegion: () => MapleRegion; 
         list: call(monitors.list),
         update: call(monitors.update),
         remove: call(monitors.remove),
+        resolve: call(monitors.resolve),
         status: call(monitors.status),
         mute: call(monitors.mute),
         unmute: call(monitors.unmute),
@@ -99,6 +100,7 @@ export function mapleSystem(input: { readonly defaultRegion: () => MapleRegion; 
         list: call(dashboards.list),
         update: call(dashboards.update),
         remove: call(dashboards.remove),
+        resolve: call(dashboards.resolve),
       },
     },
   };

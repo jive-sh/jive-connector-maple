@@ -1,4 +1,5 @@
 import { Array as Arr, Clock, Effect, Option, Predicate, Record as Rec, Result, Schema, pipe } from "effect";
+import { reachIncludes, type SystemResolveResult } from "jive-abstract-connector";
 import type {
   LogSeverity,
   MonitorChanges,
@@ -25,7 +26,39 @@ const LIST_LIMIT = 100;
 const MAX_LIST_PAGES = 20;
 const MANAGED_DESTINATION_NAME = "Jive monitors";
 
-export const namespaceTag = (namespace: string): string => `ns:${namespace}`;
+const NAMESPACE_TAG_PREFIX = "ns:";
+
+export const namespaceTag = (namespace: string): string => `${NAMESPACE_TAG_PREFIX}${namespace}`;
+
+/** Resolves a resource's primary namespace from its `ns:<namespace>` tags and verifies every tag satisfies `reach`. */
+export function resolveNamespaceInReach({
+  tags,
+  reach,
+  kind,
+  targetId,
+}: {
+  readonly tags: ReadonlyArray<string>;
+  readonly reach: ReadonlyArray<string>;
+  readonly kind: "monitor" | "dashboard";
+  readonly targetId: string;
+}): Effect.Effect<string, MapleFailure> {
+  const namespaces = Arr.getSomes(
+    tags.map((tag) => {
+      if (!tag.startsWith(NAMESPACE_TAG_PREFIX)) return Option.none();
+      const namespace = tag.slice(NAMESPACE_TAG_PREFIX.length);
+      return namespace !== "" ? Option.some(namespace) : Option.none();
+    }),
+  );
+  const maybePrimary = Arr.head(namespaces);
+  if (Option.isNone(maybePrimary)) {
+    return Effect.fail(mapleFailed(`Maple ${kind} "${targetId}" has no namespace tag and cannot be accessed.`));
+  }
+  const maybeOutOfReach = Arr.findFirst(namespaces, (namespace) => !reachIncludes(reach, namespace));
+  if (Option.isSome(maybeOutOfReach)) {
+    return Effect.fail(mapleFailed(`the connection doesn't reach "${maybeOutOfReach.value}"`));
+  }
+  return Effect.succeed(maybePrimary.value);
+}
 
 /** Validates that the namespace tag (`ns:<namespace>`) fits Maple's 32-character tag cap. */
 export function validateNamespaceTag(namespace: string): Result.Result<string, string> {
@@ -376,29 +409,55 @@ function toMonitorResource({ namespace, rule, appUrl }: { readonly namespace: st
   };
 }
 
-function* fetchRuleInNamespace({
-  token,
-  namespace,
-  monitor,
-  maybeImmutableIds,
+type MonitorTarget = { readonly kind: "scoped"; readonly namespace: string; readonly monitor: string } | { readonly kind: "opaque"; readonly monitor: string };
+
+function parseMonitorTarget({
+  id,
+  parts,
 }: {
-  readonly token: MapleToken;
-  readonly namespace: string;
-  readonly monitor: string;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
-}): Effect.fn.Return<Option.Option<V2AlertRule>, MapleFailure, MapleHttp> {
-  if (Option.exists(maybeImmutableIds, (pinned) => !pinned.includes(monitor))) return Option.none();
-  const http = yield* MapleHttp;
-  const answer = yield* http.read({ apiKey: token.apiKey, path: ["alerts", "rules", monitor], query: {} });
-  if (answer.status === 404) return Option.none();
-  if (!succeeded(answer)) return yield* unexpected({ answer, doing: `reading Maple monitor "${monitor}"` });
-  const rule = yield* decoded({ schema: V2AlertRuleJson, answer, doing: `reading Maple monitor "${monitor}"` });
-  if (!rule.tags.includes(namespaceTag(namespace))) return Option.none();
-  return Option.some(rule);
+  readonly id: string;
+  readonly parts: Readonly<Record<string, string>>;
+}): Effect.Effect<MonitorTarget, MapleFailure> {
+  const maybeNamespace = Rec.get(parts, "namespace");
+  const maybeMonitor = Rec.get(parts, "monitor");
+  if (Option.isSome(maybeNamespace) && Option.isSome(maybeMonitor)) {
+    return Effect.succeed({ kind: "scoped", namespace: maybeNamespace.value, monitor: maybeMonitor.value });
+  }
+  if (Option.isNone(maybeNamespace) && Option.isNone(maybeMonitor) && id.trim() !== "" && !id.includes("/")) {
+    return Effect.succeed({ kind: "opaque", monitor: id });
+  }
+  return Effect.fail(mapleFailed("The id names no monitor."));
 }
 
-const monitorNotFound = ({ namespace, monitor }: { readonly namespace: string; readonly monitor: string }): MapleFailure =>
-  mapleFailed(`Maple monitor "${namespace}/${monitor}" was not found.`);
+function* fetchRule({
+  token,
+  id,
+  parts,
+  reach,
+}: {
+  readonly token: MapleToken;
+  readonly id: string;
+  readonly parts: Readonly<Record<string, string>>;
+  readonly reach: ReadonlyArray<string>;
+}): Effect.fn.Return<Option.Option<{ readonly namespace: string; readonly monitor: string; readonly rule: V2AlertRule }>, MapleFailure, MapleHttp> {
+  const target = yield* parseMonitorTarget({ id, parts });
+  const http = yield* MapleHttp;
+  const answer = yield* http.read({ apiKey: token.apiKey, path: ["alerts", "rules", target.monitor], query: {} });
+  if (answer.status === 404) return Option.none();
+  if (!succeeded(answer)) return yield* unexpected({ answer, doing: `reading Maple monitor "${target.monitor}"` });
+  const rule = yield* decoded({ schema: V2AlertRuleJson, answer, doing: `reading Maple monitor "${target.monitor}"` });
+  if (target.kind === "scoped") {
+    if (!rule.tags.includes(namespaceTag(target.namespace))) return Option.none();
+    if (!reachIncludes(reach, target.namespace)) {
+      return yield* mapleFailed(`the connection doesn't reach "${target.namespace}"`);
+    }
+    return Option.some({ namespace: target.namespace, monitor: target.monitor, rule });
+  }
+  const namespace = yield* resolveNamespaceInReach({ tags: rule.tags, reach, kind: "monitor", targetId: target.monitor });
+  return Option.some({ namespace, monitor: rule.id, rule });
+}
+
+const monitorNotFound = (id: string): MapleFailure => mapleFailed(`Maple monitor "${id}" was not found.`);
 
 function* listAlertDestinations({ token, doing }: MapleTask): Effect.fn.Return<Array<AlertDestination>, MapleFailure, MapleHttp> {
   const http = yield* MapleHttp;
@@ -493,23 +552,59 @@ function routingFieldsOf(routing: RuleRouting, severity: MonitorSeverity, thresh
   };
 }
 
+/** Resolves `<namespace>/<name-or-id>` to Maple's bare globally unique alert rule ID (no `/`). */
+export function* resolve({
+  token,
+  parts,
+}: {
+  readonly token: MapleToken;
+  readonly name: string;
+  readonly parts: Readonly<Record<string, string>>;
+}): Effect.fn.Return<SystemResolveResult, MapleFailure, MapleHttp> {
+  const namespace = yield* partOf(parts, "namespace");
+  const target = yield* partOf(parts, "monitor");
+  const tag = namespaceTag(namespace);
+  const http = yield* MapleHttp;
+
+  const direct = yield* http.read({ apiKey: token.apiKey, path: ["alerts", "rules", target], query: {} });
+  if (succeeded(direct)) {
+    const rule = yield* decoded({ schema: V2AlertRuleJson, answer: direct, doing: `resolving Maple monitor "${target}"` });
+    if (rule.tags.includes(tag)) return { status: "resolved", immutableId: rule.id };
+  } else if (direct.status !== 404 && direct.status !== 400) {
+    return yield* unexpected({ answer: direct, doing: `resolving Maple monitor "${target}"` });
+  }
+
+  let maybeCursor = Option.none<string>();
+  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+    const query = {
+      limit: String(LIST_LIMIT),
+      ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
+    };
+    const answer = yield* http.read({ apiKey: token.apiKey, path: ["alerts", "rules"], query });
+    if (!succeeded(answer)) return yield* unexpected({ answer, doing: `resolving Maple monitor "${target}"` });
+    const body = yield* decoded({ schema: V2AlertRuleListJson, answer, doing: `resolving Maple monitor "${target}"` });
+    const maybeMatch = Arr.findFirst(body.data, (rule) => rule.tags.includes(tag) && (rule.id === target || rule.name === target));
+    if (Option.isSome(maybeMatch)) {
+      return { status: "resolved", immutableId: maybeMatch.value.id };
+    }
+    maybeCursor = nextCursorOf(body);
+    if (Option.isNone(maybeCursor)) break;
+  }
+  return { status: "not_found" };
+}
+
 /** Creates a Maple alert rule scoped to `spec.namespace`. */
 export function* create({
   token,
   spec,
-  maybeImmutableIds,
 }: {
   readonly token: MapleToken;
   readonly spec: MonitorSpec;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<
   { readonly status: "ready"; readonly resource: MonitorResource } | { readonly status: "refused"; readonly reason: string },
   MapleFailure,
   MapleHttp
 > {
-  if (Option.isSome(maybeImmutableIds)) {
-    return { status: "refused", reason: "The grant pins an existing monitor id, so a new monitor cannot be created." };
-  }
   const name = validateMonitorName(spec.name);
   if (Result.isFailure(name)) return { status: "refused", reason: name.failure };
   const tag = validateNamespaceTag(spec.namespace);
@@ -546,25 +641,24 @@ export function* create({
   };
 }
 
-/** Reads a single Maple alert rule if it exists and carries the namespace tag. */
+/** Reads a single Maple alert rule by `<namespace>/<id>` or bare `rule.id` if it exists and satisfies connection reach. */
 export function* get({
   token,
+  id,
   parts,
-  maybeImmutableIds,
+  reach,
 }: {
   readonly token: MapleToken;
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
+  readonly reach: ReadonlyArray<string>;
 }): Effect.fn.Return<{ readonly status: "found"; readonly resource: MonitorResource } | { readonly status: "missing" }, MapleFailure, MapleHttp> {
-  const namespace = yield* partOf(parts, "namespace");
-  const monitor = yield* partOf(parts, "monitor");
   const http = yield* MapleHttp;
-  const maybeRule = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
-  if (Option.isNone(maybeRule)) return { status: "missing" };
+  const maybeFound = yield* fetchRule({ token, id, parts, reach });
+  if (Option.isNone(maybeFound)) return { status: "missing" };
   return {
     status: "found",
-    resource: toMonitorResource({ namespace, rule: maybeRule.value, appUrl: http.addresses.app }),
+    resource: toMonitorResource({ namespace: maybeFound.value.namespace, rule: maybeFound.value.rule, appUrl: http.addresses.app }),
   };
 }
 
@@ -602,27 +696,27 @@ export function* list({
 /** A field of a rule's change, or nothing for one that stays. */
 const changed = (name: string, maybeValue: Option.Option<unknown>) => Option.match(maybeValue, { onNone: () => ({}), onSome: (value) => ({ [name]: value }) });
 
-/** Updates an existing Maple alert rule in `namespace`. */
+/** Updates an existing Maple alert rule by `<namespace>/<id>` or bare `rule.id`. */
 export function* update({
   token,
+  id,
   parts,
+  reach,
   changes,
-  maybeImmutableIds,
 }: {
   readonly token: MapleToken;
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
+  readonly reach: ReadonlyArray<string>;
   readonly changes: MonitorChanges;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<
   { readonly status: "ready"; readonly resource: MonitorResource } | { readonly status: "missing" } | { readonly status: "refused"; readonly reason: string },
   MapleFailure,
   MapleHttp
 > {
-  const namespace = yield* partOf(parts, "namespace");
-  const monitor = yield* partOf(parts, "monitor");
-  const maybeExisting = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
+  const maybeExisting = yield* fetchRule({ token, id, parts, reach });
   if (Option.isNone(maybeExisting)) return { status: "missing" };
+  const { namespace, monitor } = maybeExisting.value;
 
   const name = Result.transposeMapOption(Option.fromUndefinedOr(changes.name), validateMonitorName);
   if (Result.isFailure(name)) return { status: "refused", reason: name.failure };
@@ -659,21 +753,21 @@ export function* update({
   };
 }
 
-/** Deletes a Maple alert rule in `namespace`, returning `missing` when not found. */
+/** Deletes a Maple alert rule by `<namespace>/<id>` or bare `rule.id`, returning `missing` when not found. */
 export function* remove({
   token,
+  id,
   parts,
-  maybeImmutableIds,
+  reach,
 }: {
   readonly token: MapleToken;
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
+  readonly reach: ReadonlyArray<string>;
 }): Effect.fn.Return<{ readonly status: "removed" } | { readonly status: "missing" }, MapleFailure, MapleHttp> {
-  const namespace = yield* partOf(parts, "namespace");
-  const monitor = yield* partOf(parts, "monitor");
-  const maybeExisting = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
+  const maybeExisting = yield* fetchRule({ token, id, parts, reach });
   if (Option.isNone(maybeExisting)) return { status: "missing" };
+  const { monitor } = maybeExisting.value;
 
   const http = yield* MapleHttp;
   const answer = yield* http.send({ apiKey: token.apiKey, method: "DELETE", path: ["alerts", "rules", monitor], maybeBody: Option.none() });
@@ -705,14 +799,13 @@ const encodeLastTriggeredAt = Schema.encodeSync(Schema.Struct({ lastTriggeredAt:
 /** Composes live monitor status from Maple's rule, latest incident, active silences, and latest check. */
 export function* status({
   token,
+  id,
   parts,
-  maybeImmutableIds,
+  reach,
 }: CallOf<"monitor", "status">): Effect.fn.Return<AnswerOf<"monitor", "status">, MapleFailure, MapleHttp> {
-  const namespace = yield* partOf(parts, "namespace");
-  const monitor = yield* partOf(parts, "monitor");
-  const maybeRule = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
-  if (Option.isNone(maybeRule)) return yield* monitorNotFound({ namespace, monitor });
-  const rule = maybeRule.value;
+  const maybeFound = yield* fetchRule({ token, id, parts, reach });
+  if (Option.isNone(maybeFound)) return yield* monitorNotFound(id);
+  const { namespace, monitor, rule } = maybeFound.value;
 
   const http = yield* MapleHttp;
   const tag = namespaceTag(namespace);
@@ -782,17 +875,18 @@ export function* status({
 /** Creates an active Maple silence targeting this alert rule. */
 export function* mute({
   token,
+  id,
   parts,
+  reach,
   until,
   reason,
-  maybeImmutableIds,
 }: {
   readonly token: MapleToken;
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
+  readonly reach: ReadonlyArray<string>;
   readonly until: number;
   readonly reason: string;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<
   {
     readonly status: "muted";
@@ -814,10 +908,9 @@ export function* mute({
     return yield* mapleFailed("Maple alert silences cannot last longer than 30 days.");
   }
 
-  const namespace = yield* partOf(parts, "namespace");
-  const monitor = yield* partOf(parts, "monitor");
-  const maybeExisting = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
-  if (Option.isNone(maybeExisting)) return yield* monitorNotFound({ namespace, monitor });
+  const maybeExisting = yield* fetchRule({ token, id, parts, reach });
+  if (Option.isNone(maybeExisting)) return yield* monitorNotFound(id);
+  const { monitor } = maybeExisting.value;
 
   const http = yield* MapleHttp;
   const answer = yield* http.send({
@@ -848,11 +941,10 @@ export function* mute({
 
 /** Ends a specific silence or every active silence targeting this alert rule. */
 export function* unmute(asked: CallOf<"monitor", "unmute">): Effect.fn.Return<{ readonly status: "unmuted" }, MapleFailure, MapleHttp> {
-  const { token, parts, maybeImmutableIds } = asked;
-  const namespace = yield* partOf(parts, "namespace");
-  const monitor = yield* partOf(parts, "monitor");
-  const maybeExisting = yield* fetchRuleInNamespace({ token, namespace, monitor, maybeImmutableIds });
-  if (Option.isNone(maybeExisting)) return yield* monitorNotFound({ namespace, monitor });
+  const { token, id, parts, reach } = asked;
+  const maybeExisting = yield* fetchRule({ token, id, parts, reach });
+  if (Option.isNone(maybeExisting)) return yield* monitorNotFound(id);
+  const { monitor } = maybeExisting.value;
 
   const http = yield* MapleHttp;
   const maybeSilenceId = Option.fromUndefinedOr(asked.silenceId);

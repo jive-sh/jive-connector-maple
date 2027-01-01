@@ -1,4 +1,5 @@
 import { Array as Arr, Effect, Option, Predicate, Record as Rec, Result, Schema } from "effect";
+import { reachIncludes, type SystemResolveResult } from "jive-abstract-connector";
 import type {
   DashboardChanges,
   DashboardMetricType,
@@ -16,9 +17,9 @@ import type {
 } from "jive-resource-provider-observability";
 import { PAGE_FIELDS, decoded, nextCursorOf, succeeded, unexpected } from "./answers";
 import { partOf } from "./call";
-import type { MapleFailure } from "./failure";
+import { mapleFailed, type MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
-import { namespaceTag, quoteWhereClauseValue, validateNamespaceTag } from "./monitors";
+import { namespaceTag, quoteWhereClauseValue, resolveNamespaceInReach, validateNamespaceTag } from "./monitors";
 import { decodeMaplePublicId } from "./publicId";
 
 const LIST_LIMIT = 100;
@@ -565,44 +566,109 @@ function encodeWidgets(namespace: string, widgets: ReadonlyArray<DashboardWidget
   return Result.succeed(encoded);
 }
 
-function* fetchDashboardInNamespace({
+type DashboardTarget =
+  | { readonly kind: "scoped"; readonly namespace: string; readonly dashboard: string }
+  | { readonly kind: "opaque"; readonly dashboard: string };
+
+function parseDashboardTarget({
+  id,
+  parts,
+}: {
+  readonly id: string;
+  readonly parts: Readonly<Record<string, string>>;
+}): Effect.Effect<DashboardTarget, MapleFailure> {
+  const maybeNamespace = Rec.get(parts, "namespace");
+  const maybeDashboard = Rec.get(parts, "dashboard");
+  if (Option.isSome(maybeNamespace) && Option.isSome(maybeDashboard)) {
+    return Effect.succeed({ kind: "scoped", namespace: maybeNamespace.value, dashboard: maybeDashboard.value });
+  }
+  if (Option.isNone(maybeNamespace) && Option.isNone(maybeDashboard) && id.trim() !== "" && !id.includes("/")) {
+    return Effect.succeed({ kind: "opaque", dashboard: id });
+  }
+  return Effect.fail(mapleFailed("The id names no dashboard."));
+}
+
+function* fetchDashboard({
   token,
-  namespace,
-  dashboard,
-  maybeImmutableIds,
+  id,
+  parts,
+  reach,
 }: {
   readonly token: MapleToken;
-  readonly namespace: string;
-  readonly dashboard: string;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
-}): Effect.fn.Return<Option.Option<V2Dashboard>, MapleFailure, MapleHttp> {
-  if (Option.exists(maybeImmutableIds, (pinned) => !pinned.includes(dashboard))) return Option.none();
+  readonly id: string;
+  readonly parts: Readonly<Record<string, string>>;
+  readonly reach: ReadonlyArray<string>;
+}): Effect.fn.Return<Option.Option<{ readonly namespace: string; readonly dashboard: string; readonly found: V2Dashboard }>, MapleFailure, MapleHttp> {
+  const target = yield* parseDashboardTarget({ id, parts });
   const http = yield* MapleHttp;
-  const answer = yield* http.read({ apiKey: token.apiKey, path: ["dashboards", dashboard], query: {} });
+  const answer = yield* http.read({ apiKey: token.apiKey, path: ["dashboards", target.dashboard], query: {} });
   if (answer.status === 404) return Option.none();
-  if (!succeeded(answer)) return yield* unexpected({ answer, doing: `reading Maple dashboard "${dashboard}"` });
-  const parsed = yield* decoded({ schema: V2DashboardJson, answer, doing: `reading Maple dashboard "${dashboard}"` });
-  if (!parsed.tags.includes(namespaceTag(namespace))) return Option.none();
-  return Option.some(parsed);
+  if (!succeeded(answer)) return yield* unexpected({ answer, doing: `reading Maple dashboard "${target.dashboard}"` });
+  const parsed = yield* decoded({ schema: V2DashboardJson, answer, doing: `reading Maple dashboard "${target.dashboard}"` });
+  if (target.kind === "scoped") {
+    if (!parsed.tags.includes(namespaceTag(target.namespace))) return Option.none();
+    if (!reachIncludes(reach, target.namespace)) {
+      return yield* mapleFailed(`the connection doesn't reach "${target.namespace}"`);
+    }
+    return Option.some({ namespace: target.namespace, dashboard: target.dashboard, found: parsed });
+  }
+  const namespace = yield* resolveNamespaceInReach({ tags: parsed.tags, reach, kind: "dashboard", targetId: target.dashboard });
+  return Option.some({ namespace, dashboard: parsed.id, found: parsed });
+}
+
+/** Resolves `<namespace>/<name-or-id>` to Maple's bare globally unique dashboard ID (no `/`). */
+export function* resolve({
+  token,
+  parts,
+}: {
+  readonly token: MapleToken;
+  readonly name: string;
+  readonly parts: Readonly<Record<string, string>>;
+}): Effect.fn.Return<SystemResolveResult, MapleFailure, MapleHttp> {
+  const namespace = yield* partOf(parts, "namespace");
+  const target = yield* partOf(parts, "dashboard");
+  const tag = namespaceTag(namespace);
+  const http = yield* MapleHttp;
+
+  const direct = yield* http.read({ apiKey: token.apiKey, path: ["dashboards", target], query: {} });
+  if (succeeded(direct)) {
+    const dashboard = yield* decoded({ schema: V2DashboardJson, answer: direct, doing: `resolving Maple dashboard "${target}"` });
+    if (dashboard.tags.includes(tag)) return { status: "resolved", immutableId: dashboard.id };
+  } else if (direct.status !== 404 && direct.status !== 400) {
+    return yield* unexpected({ answer: direct, doing: `resolving Maple dashboard "${target}"` });
+  }
+
+  let maybeCursor = Option.none<string>();
+  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+    const query = {
+      limit: String(LIST_LIMIT),
+      ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
+    };
+    const answer = yield* http.read({ apiKey: token.apiKey, path: ["dashboards"], query });
+    if (!succeeded(answer)) return yield* unexpected({ answer, doing: `resolving Maple dashboard "${target}"` });
+    const body = yield* decoded({ schema: V2DashboardListJson, answer, doing: `resolving Maple dashboard "${target}"` });
+    const maybeMatch = Arr.findFirst(body.data, (dashboard) => dashboard.tags.includes(tag) && (dashboard.id === target || dashboard.name === target));
+    if (Option.isSome(maybeMatch)) {
+      return { status: "resolved", immutableId: maybeMatch.value.id };
+    }
+    maybeCursor = nextCursorOf(body);
+    if (Option.isNone(maybeCursor)) break;
+  }
+  return { status: "not_found" };
 }
 
 /** Creates a Maple dashboard scoped to `spec.namespace`. */
 export function* create({
   token,
   spec,
-  maybeImmutableIds,
 }: {
   readonly token: MapleToken;
   readonly spec: DashboardSpec;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<
   { readonly status: "ready"; readonly resource: DashboardResource } | { readonly status: "refused"; readonly reason: string },
   MapleFailure,
   MapleHttp
 > {
-  if (Option.isSome(maybeImmutableIds)) {
-    return { status: "refused", reason: "The grant pins an existing dashboard id, so a new dashboard cannot be created." };
-  }
   if (spec.name.trim() === "") {
     return { status: "refused", reason: "Maple dashboard name must be non-empty." };
   }
@@ -638,25 +704,24 @@ export function* create({
   };
 }
 
-/** Reads a single Maple dashboard if it exists and carries the namespace tag. */
+/** Reads a single Maple dashboard by `<namespace>/<id>` or bare `dashboard.id` if it exists and satisfies connection reach. */
 export function* get({
   token,
+  id,
   parts,
-  maybeImmutableIds,
+  reach,
 }: {
   readonly token: MapleToken;
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
+  readonly reach: ReadonlyArray<string>;
 }): Effect.fn.Return<{ readonly status: "found"; readonly resource: DashboardResource } | { readonly status: "missing" }, MapleFailure, MapleHttp> {
-  const namespace = yield* partOf(parts, "namespace");
-  const dashboard = yield* partOf(parts, "dashboard");
   const http = yield* MapleHttp;
-  const maybeFound = yield* fetchDashboardInNamespace({ token, namespace, dashboard, maybeImmutableIds });
+  const maybeFound = yield* fetchDashboard({ token, id, parts, reach });
   if (Option.isNone(maybeFound)) return { status: "missing" };
   return {
     status: "found",
-    resource: toDashboardResource({ namespace, dashboard: maybeFound.value, appUrl: http.addresses.app }),
+    resource: toDashboardResource({ namespace: maybeFound.value.namespace, dashboard: maybeFound.value.found, appUrl: http.addresses.app }),
   };
 }
 
@@ -691,27 +756,27 @@ export function* list({
   return results;
 }
 
-/** Updates an existing Maple dashboard in `namespace`, keeping its namespace tag and supporting optimistic concurrency. */
+/** Updates an existing Maple dashboard by `<namespace>/<id>` or bare `dashboard.id`, keeping its namespace tag and supporting optimistic concurrency. */
 export function* update({
   token,
+  id,
   parts,
+  reach,
   changes,
-  maybeImmutableIds,
 }: {
   readonly token: MapleToken;
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
+  readonly reach: ReadonlyArray<string>;
   readonly changes: DashboardChanges;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<
   { readonly status: "ready"; readonly resource: DashboardResource } | { readonly status: "missing" } | { readonly status: "refused"; readonly reason: string },
   MapleFailure,
   MapleHttp
 > {
-  const namespace = yield* partOf(parts, "namespace");
-  const dashboard = yield* partOf(parts, "dashboard");
-  const maybeExisting = yield* fetchDashboardInNamespace({ token, namespace, dashboard, maybeImmutableIds });
+  const maybeExisting = yield* fetchDashboard({ token, id, parts, reach });
   if (Option.isNone(maybeExisting)) return { status: "missing" };
+  const { namespace, dashboard } = maybeExisting.value;
 
   if (Option.exists(Option.fromUndefinedOr(changes.name), (name) => name.trim() === "")) {
     return { status: "refused", reason: "Maple dashboard name must be non-empty." };
@@ -761,21 +826,21 @@ export function* update({
   };
 }
 
-/** Deletes a Maple dashboard in `namespace`, returning `missing` when not found. */
+/** Deletes a Maple dashboard by `<namespace>/<id>` or bare `dashboard.id`, returning `missing` when not found. */
 export function* remove({
   token,
+  id,
   parts,
-  maybeImmutableIds,
+  reach,
 }: {
   readonly token: MapleToken;
   readonly id: string;
   readonly parts: Readonly<Record<string, string>>;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
+  readonly reach: ReadonlyArray<string>;
 }): Effect.fn.Return<{ readonly status: "removed" } | { readonly status: "missing" }, MapleFailure, MapleHttp> {
-  const namespace = yield* partOf(parts, "namespace");
-  const dashboard = yield* partOf(parts, "dashboard");
-  const maybeExisting = yield* fetchDashboardInNamespace({ token, namespace, dashboard, maybeImmutableIds });
+  const maybeExisting = yield* fetchDashboard({ token, id, parts, reach });
   if (Option.isNone(maybeExisting)) return { status: "missing" };
+  const { dashboard } = maybeExisting.value;
 
   const http = yield* MapleHttp;
   const answer = yield* http.send({ apiKey: token.apiKey, method: "DELETE", path: ["dashboards", dashboard], maybeBody: Option.none() });

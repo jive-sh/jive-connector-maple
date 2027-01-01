@@ -1,10 +1,10 @@
 # jive-connector-maple
 
-A public Jive connector for [Maple](https://maple.dev), implementing `jive-resource-provider-observability@0.4.0` on `jive-abstract-connector@0.34.0` as a Convex component for organization Convex servers.
+A public Jive connector for [Maple](https://maple.dev), implementing `jive-resource-provider-observability@0.4.0` on `jive-abstract-connector@0.35.0` as a Convex component for organization Convex servers.
 
 ## What it implements
 
-`jive-connector-maple` exposes the `observability` provider's four resource types behind `jive-abstract-connector`'s grant, reach, and credential-sealing gate:
+`jive-connector-maple` exposes the `observability` provider's four resource types behind `jive-abstract-connector`'s ownership, reach, and credential-sealing gate:
 
 - **Metrics (`metrics` module / `observability.metric`):**
   - `list`, `get` via Maple `/v2/metrics`

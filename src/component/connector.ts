@@ -25,7 +25,7 @@ const maple = mapleSystem({
 
 export const startMapleDevice = maple.startDevice;
 
-/** Maple behind `defineConnector`'s grant and reach checks, which every Convex function here goes through. */
+/** Maple behind `defineConnector`'s ownership and reach checks, which every Convex function here goes through. */
 export const connector: ReturnType<typeof defineConnector<typeof PROVIDERS, MapleToken>> = defineConnector({
   providers: PROVIDERS,
   system: maple,

@@ -6,7 +6,7 @@ import { mapleSystem } from "../src/component/maple/system";
 import { MAPLE_REGIONS, type MapleRegion } from "../src/regions";
 import { API_KEY, APP, FakeMaple, SOURCE_SECRET, wire } from "./fake-maple";
 
-/** Maple's code without the grant checks in front of it, for what they don't show: the sealed text, and the region a call goes to. */
+/** Maple's code without the ownership checks in front of it, for what they don't show: the sealed text, and the region a call goes to. */
 
 let maple = new FakeMaple();
 let regions: Array<MapleRegion> = [];
@@ -40,30 +40,50 @@ const notCalled = async () => {
 };
 const ctx: SystemCtx = { runQuery: notCalled, runMutation: notCalled, runAction: notCalled };
 /** What the component passes with every call, for a connection that sealed that text. */
-const callWith = (blob = '{"region":"us","apiKey":"key","sourceId":null,"sourceSecret":null}') => ({
+const callWith = (blob = '{"region":"us","apiKey":"key","sourceId":null,"sourceSecret":null}', reach: ReadonlyArray<string> = ["*"]) => ({
   token: system().tokenOf(blob),
   ctx,
   connection: "conn-1",
-  caller: { holder: "workflow:w", organization: "org" },
-  maybeImmutableIds: Option.none<ReadonlyArray<string>>(),
+  organization: "org",
+  reach,
 });
 
 describe("what the checks in front would refuse too", () => {
-  test("no monitor is created for a grant that pins one", async () => {
-    const spec = {
-      namespace: "prod",
-      name: "m",
-      message: "",
+  test("a bare monitor or dashboard ID outside connection reach is refused", async () => {
+    maple.rules.set("alrt_9", {
+      id: "alrt_9",
+      object: "alert_rule",
+      name: "staging-rule",
+      notes: "",
+      enabled: true,
+      severity: "warning",
+      tags: ["ns:staging"],
+      signal_type: "raw_query",
+      comparator: "gt",
       threshold: 1,
-      operator: "gt" as const,
-      windowSeconds: 60,
-      query: { kind: "raw" as const, expression: "SELECT 1" },
-    };
-    expect(await run(system().resources.monitor.create({ ...callWith(), maybeImmutableIds: Option.some(["alrt_9"]), spec }))).toEqual({
-      status: "refused",
-      reason: "The grant pins an existing monitor id, so a new monitor cannot be created.",
+      window_minutes: 5,
+      raw_query_sql: "SELECT 1",
+      ...wire('{"query_builder_draft":null,"last_evaluated_at":null}'),
     });
-    expect(maple.seen).toEqual([]);
+    maple.dashboards.set("dash_9", {
+      id: "dash_9",
+      object: "dashboard",
+      name: "staging-dash",
+      ...wire('{"description":null,"refresh_interval_seconds":null}'),
+      tags: ["ns:staging"],
+      time_range: { type: "relative", value: "24h" },
+      sections: [],
+      variables: [],
+      widgets: [],
+      version: 1,
+    });
+    const narrow = callWith('{"region":"us","apiKey":"key","sourceId":null,"sourceSecret":null}', ["prod"]);
+    expect(await run(system().resources.monitor.get({ ...narrow, id: "alrt_9", parts: {} }))).toMatchObject({
+      failed: { message: 'the connection doesn\'t reach "staging"' },
+    });
+    expect(await run(system().resources.dashboard.get({ ...narrow, id: "dash_9", parts: {} }))).toMatchObject({
+      failed: { message: 'the connection doesn\'t reach "staging"' },
+    });
   });
 
   test("a service without a name is no log stream", async () => {

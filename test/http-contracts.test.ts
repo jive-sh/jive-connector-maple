@@ -8,7 +8,7 @@ import { API_KEY, APP, FakeMaple, wire } from "./fake-maple";
 /**
  * Real HTTP wire-contract & pagination tests for `jive-connector-maple`:
  * - Multi-page cursor pagination & 20-page cursor-loop cap on `monitors:list` and `dashboards:list`
- * - Dashboard cross-namespace isolation, optimistic concurrency 409, PATCH/DELETE 404, and pinned `immutableId`
+ * - Dashboard cross-namespace isolation, optimistic concurrency 409, PATCH/DELETE 404, and bare-ID reach enforcement
  * - `401 -> SignInExpired` vs `403`/`429 (Retry-After)`/`503`/malformed-JSON across monitors, dashboards, and metrics
  * - `connection:request` replacement warnings and subset resource-type gating with zero HTTP leakage
  */
@@ -26,7 +26,6 @@ const ENVIRONMENT = ["CONNECTION_KEY", "MAPLE_REGION", "MAPLE_API_URL", "MAPLE_A
 const before = ENVIRONMENT.map((name) => ({ name, maybeValue: Option.fromUndefinedOr(process.env[name]) }));
 
 const ORG = "acme-org";
-const CALLER = { holder: "workflow:maple-contracts", organization: ORG };
 const METRIC = { provider: "observability", resourceType: "metric" };
 const MONITOR = { provider: "observability", resourceType: "monitor" };
 const LOG = { provider: "observability", resourceType: "log" };
@@ -44,8 +43,6 @@ let connection: string;
 
 const run = (name: string, args: Args) => t.action(makeFunctionReference<"action", Args, unknown>(name), args);
 const query = (name: string, args: Args) => t.query(makeFunctionReference<"query", Args, unknown>(name), args);
-const mutation = (name: string, args: Args) => t.mutation(makeFunctionReference<"mutation", Args, unknown>(name), args);
-const allow = (grants: ReadonlyArray<Args>) => mutation("connection:allow", { connection, organization: ORG, holder: CALLER.holder, grants: [...grants] });
 
 const ruleFixture = (id: string, ns: string) => ({
   id,
@@ -91,13 +88,6 @@ beforeEach(async () => {
       requested: [...ALL_RESOURCES],
     }),
   );
-  await allow([
-    { resourceType: "metric", instance: "*", permission: "read" },
-    { resourceType: "monitor", instance: "*", permission: "read" },
-    { resourceType: "monitor", instance: "*", permission: "write" },
-    { resourceType: "dashboard", instance: "*", permission: "read" },
-    { resourceType: "dashboard", instance: "*", permission: "write" },
-  ]);
   maple.seen = [];
 });
 
@@ -130,7 +120,7 @@ describe("multi-page pagination and loop protection", () => {
 
     const monitors = Schema.decodeUnknownSync(
       Schema.Struct({ status: Schema.Literal("listed"), resources: Schema.Array(Schema.Struct({ id: Schema.String })) }),
-    )(await run("monitors:list", { connection, caller: CALLER, parent: { namespace: "prod" } }));
+    )(await run("monitors:list", { connection, organization: ORG, parent: { namespace: "prod" } }));
     expect(monitors.resources.map(({ id }) => id)).toEqual(["prod/r1", "prod/r2"]);
     expect(maple.sent("GET", "/v2/alerts/rules").map(({ query }) => query)).toEqual([{ limit: "100" }, { limit: "100", cursor: "cur-2" }]);
 
@@ -154,7 +144,7 @@ describe("multi-page pagination and loop protection", () => {
 
     const dashboards = Schema.decodeUnknownSync(
       Schema.Struct({ status: Schema.Literal("listed"), resources: Schema.Array(Schema.Struct({ id: Schema.String })) }),
-    )(await run("dashboards:list", { connection, caller: CALLER, parent: { namespace: "prod" } }));
+    )(await run("dashboards:list", { connection, organization: ORG, parent: { namespace: "prod" } }));
     expect(dashboards.resources.map(({ id }) => id)).toEqual(["prod/d1", "prod/d2"]);
 
     // Infinite cursor loop terminates at MAX_LIST_PAGES (20) rather than hanging.
@@ -162,7 +152,7 @@ describe("multi-page pagination and loop protection", () => {
     maple.answers.set("GET /v2/dashboards", () =>
       Response.json({ object: "list", data: [dashboardFixture("d-loop", "prod")], has_more: true, next_cursor: "stuck" }),
     );
-    const looped = await run("dashboards:list", { connection, caller: CALLER, parent: { namespace: "prod" } });
+    const looped = await run("dashboards:list", { connection, organization: ORG, parent: { namespace: "prod" } });
     expect(looped).toMatchObject({ status: "listed" });
     expect(maple.sent("GET", "/v2/dashboards")).toHaveLength(20);
   });
@@ -188,7 +178,7 @@ describe("multi-page pagination and loop protection", () => {
 
     const created = await run("monitors:create", {
       connection,
-      caller: CALLER,
+      organization: ORG,
       spec: {
         namespace: "prod",
         name: "Scrape failing",
@@ -207,63 +197,71 @@ describe("multi-page pagination and loop protection", () => {
   });
 });
 
-describe("dashboard cross-namespace isolation, concurrency 409, 404 races, and pinned grants", () => {
-  test("hides dashboards in other namespaces, surfaces 409 concurrency conflict, handles 404 PATCH/DELETE, and enforces pinned immutableId", async () => {
+describe("dashboard cross-namespace isolation, concurrency 409, 404 races, and bare-ID reach checks", () => {
+  test("hides dashboards in other namespaces, surfaces 409 concurrency conflict, handles 404 PATCH/DELETE, and enforces reach on bare IDs", async () => {
     maple.dashboards.set("dash_prod", dashboardFixture("dash_prod", "prod", 2));
-    maple.dashboards.set("dash_other", dashboardFixture("dash_other", "prod", 1));
+    maple.dashboards.set("dash_staging", dashboardFixture("dash_staging", "staging", 1));
 
     // Cross-namespace read/update/remove sees missing and never writes.
-    expect(await run("dashboards:get", { connection, caller: CALLER, id: "staging/dash_prod" })).toEqual({ status: "missing" });
-    expect(await run("dashboards:update", { connection, caller: CALLER, id: "staging/dash_prod", changes: { name: "Hijack" } })).toEqual({ status: "missing" });
-    expect(await run("dashboards:remove", { connection, caller: CALLER, id: "staging/dash_prod" })).toEqual({ status: "missing" });
+    expect(await run("dashboards:get", { connection, organization: ORG, id: "staging/dash_prod" })).toEqual({ status: "missing" });
+    expect(await run("dashboards:update", { connection, organization: ORG, id: "staging/dash_prod", changes: { name: "Hijack" } })).toEqual({
+      status: "missing",
+    });
+    expect(await run("dashboards:remove", { connection, organization: ORG, id: "staging/dash_prod" })).toEqual({ status: "missing" });
     expect(maple.seen.filter(({ method }) => method === "PATCH" || method === "DELETE")).toEqual([]);
 
     // Optimistic concurrency 409 returns explicit refusal.
-    expect(await run("dashboards:update", { connection, caller: CALLER, id: "prod/dash_prod", changes: { name: "Stale", expectedVersion: 1 } })).toMatchObject({
+    const staleUpdate = await run("dashboards:update", {
+      connection,
+      organization: ORG,
+      id: "prod/dash_prod",
+      changes: { name: "Stale", expectedVersion: 1 },
+    });
+    expect(staleUpdate).toMatchObject({
       status: "refused",
       reason: expect.stringContaining("changed concurrently"),
     });
 
     // 404 on PATCH / DELETE race returns missing cleanly.
     maple.answers.set("PATCH /v2/dashboards/dash_prod", () => Response.json({ error: "not_found" }, { status: 404 }));
-    expect(await run("dashboards:update", { connection, caller: CALLER, id: "prod/dash_prod", changes: { name: "Race" } })).toEqual({ status: "missing" });
+    expect(await run("dashboards:update", { connection, organization: ORG, id: "prod/dash_prod", changes: { name: "Race" } })).toEqual({ status: "missing" });
     maple.answers.set("DELETE /v2/dashboards/dash_prod", () => Response.json({ error: "not_found" }, { status: 404 }));
-    expect(await run("dashboards:remove", { connection, caller: CALLER, id: "prod/dash_prod" })).toEqual({ status: "missing" });
+    expect(await run("dashboards:remove", { connection, organization: ORG, id: "prod/dash_prod" })).toEqual({ status: "missing" });
 
-    // Pinned grant on parent namespace is rejected at grant time; pinned resource grant hides mismatched ids without calling Maple.
-    const pinnedCaller = { holder: "workflow:pinned-dash", organization: ORG };
-    await expect(
-      mutation("connection:allow", {
-        connection,
+    // Narrow reach connection accepts bare ID in reach and refuses bare ID outside reach with zero writes.
+    const narrow = connectedAs(
+      await run("connection:connect", {
         organization: ORG,
-        holder: pinnedCaller.holder,
-        grants: [{ resourceType: "dashboard", instance: "prod", permission: "write", immutableId: "dash_prod" }],
+        reach: ["prod"],
+        blob: JSON.stringify({ deviceCode: "dev_code_direct", region: "us" }),
+        requested: [...ALL_RESOURCES],
       }),
-    ).rejects.toThrow("a grant to create names no resource to pin");
-
-    await mutation("connection:allow", {
-      connection,
-      organization: ORG,
-      holder: pinnedCaller.holder,
-      grants: [
-        { resourceType: "dashboard", instance: "prod/dash_other", permission: "read", immutableId: "dash_prod" },
-        { resourceType: "dashboard", instance: "prod/dash_other", permission: "write", immutableId: "dash_prod" },
-      ],
-    });
+    );
     maple.seen = [];
-    expect(await run("dashboards:get", { connection, caller: pinnedCaller, id: "prod/dash_other" })).toEqual({ status: "missing" });
-    expect(await run("dashboards:update", { connection, caller: pinnedCaller, id: "prod/dash_other", changes: { name: "Nope" } })).toEqual({
-      status: "missing",
+    expect(await run("dashboards:get", { connection: narrow, organization: ORG, id: "dash_prod" })).toMatchObject({
+      status: "found",
+      resource: { id: "prod/dash_prod", immutableId: "dash_prod" },
     });
-    expect(await run("dashboards:remove", { connection, caller: pinnedCaller, id: "prod/dash_other" })).toEqual({ status: "missing" });
-    expect(maple.seen).toEqual([]);
+    expect(await run("dashboards:get", { connection: narrow, organization: ORG, id: "dash_staging" })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('doesn\'t reach "staging"'),
+    });
+    expect(await run("dashboards:update", { connection: narrow, organization: ORG, id: "dash_staging", changes: { name: "Nope" } })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('doesn\'t reach "staging"'),
+    });
+    expect(await run("dashboards:remove", { connection: narrow, organization: ORG, id: "dash_staging" })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('doesn\'t reach "staging"'),
+    });
+    expect(maple.seen.filter(({ method }) => method === "PATCH" || method === "DELETE")).toEqual([]);
   });
 });
 
 describe("HTTP error contracts and subset resource-type gating", () => {
   test("preserves Retry-After on 429, keeps connection live on 403/429/503/bad-JSON, and expires connection on 401", async () => {
     maple.maybeEveryCall = Option.some(() => Response.json({ error: "rate_limited" }, { status: 429, headers: { "retry-after": "17" } }));
-    const limited = await run("dashboards:list", { connection, caller: CALLER, parent: { namespace: "prod" } });
+    const limited = await run("dashboards:list", { connection, organization: ORG, parent: { namespace: "prod" } });
     expect(limited).toMatchObject({ status: "refused", reason: expect.stringContaining("HTTP 429 (retry after 17s)") });
     expect(JSON.stringify(limited)).not.toContain(API_KEY);
 
@@ -274,7 +272,7 @@ describe("HTTP error contracts and subset resource-type gating", () => {
       () => new Response(`<html>${API_KEY}</html>`, { status: 200 }),
     ]) {
       maple.maybeEveryCall = Option.some(badResponse);
-      const answer = await run("monitors:list", { connection, caller: CALLER, parent: { namespace: "prod" } });
+      const answer = await run("monitors:list", { connection, organization: ORG, parent: { namespace: "prod" } });
       expect(answer).toMatchObject({ status: "refused" });
       expect(JSON.stringify(answer)).not.toContain(API_KEY);
       expect(await query("connection:forOrganization", { organization: ORG })).toMatchObject([{ connection, status: { _tag: "Connected" } }]);
@@ -282,7 +280,7 @@ describe("HTTP error contracts and subset resource-type gating", () => {
 
     // 401 expires the sign-in.
     maple.maybeEveryCall = Option.some(() => Response.json({ error: "unauthorized" }, { status: 401 }));
-    expect(await run("dashboards:list", { connection, caller: CALLER, parent: { namespace: "prod" } })).toMatchObject({ status: "refused" });
+    expect(await run("dashboards:list", { connection, organization: ORG, parent: { namespace: "prod" } })).toMatchObject({ status: "refused" });
     expect(await query("connection:forOrganization", { organization: ORG })).toMatchObject([{ connection, status: { _tag: "SignInExpired" } }]);
   });
 
@@ -303,7 +301,7 @@ describe("HTTP error contracts and subset resource-type gating", () => {
     );
     expect(replaced).toBe(connection);
     maple.seen = [];
-    const blocked = await run("dashboards:list", { connection, caller: CALLER, parent: { namespace: "prod" } });
+    const blocked = await run("dashboards:list", { connection, organization: ORG, parent: { namespace: "prod" } });
     expect(blocked).toMatchObject({ status: "refused", reason: expect.stringContaining("isn't enabled on this connection") });
     expect(maple.seen).toEqual([]);
     const accounts = Schema.decodeUnknownSync(
