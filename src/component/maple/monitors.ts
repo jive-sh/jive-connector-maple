@@ -10,10 +10,11 @@ import type {
   MonitorSpec,
   MonitorState,
 } from "jive-resource-provider-observability";
-import { PAGE_FIELDS, decoded, errorDetailOf, nextCursorOf, succeeded, unexpected } from "./answers";
+import { PAGE_FIELDS, decoded, errorDetailOf, succeeded, unexpected } from "./answers";
 import { partOf, type AnswerOf, type CallOf } from "./call";
 import { mapleFailed, type MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
+import { LIST_LIMIT, readList, resolveFromList } from "./pagination";
 import { decodeMaplePublicId } from "./publicId";
 
 const MAX_TAG_LENGTH = 32;
@@ -22,8 +23,6 @@ const MAX_WINDOW_MINUTES = 1440;
 const MAX_SILENCE_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_ATTR_FILTERS = 5;
 const WHERE_KEY_PATTERN = /^[A-Za-z0-9_.-]+$/;
-const LIST_LIMIT = 100;
-const MAX_LIST_PAGES = 20;
 const MANAGED_DESTINATION_NAME = "Jive monitors";
 
 const NAMESPACE_TAG_PREFIX = "ns:";
@@ -237,6 +236,7 @@ const V2AlertRuleListJson = Schema.fromJsonString(
     ...PAGE_FIELDS,
   }),
 );
+const ruleList = { path: ["alerts", "rules"], schema: V2AlertRuleListJson };
 
 const V2AlertIncidentSchema = Schema.Struct({
   id: Schema.String,
@@ -309,7 +309,6 @@ interface EscalationChainRouting {
 }
 
 type RuleRouting = DestinationRouting | EscalationChainRouting;
-type AlertDestination = typeof V2AlertDestinationSchema.Type;
 
 const AGGREGATIONS = ["avg", "sum", "min", "max", "count", "p95", "p99"] as const;
 const LOG_SEVERITIES = ["debug", "info", "warn", "error", "fatal"] as const;
@@ -459,34 +458,6 @@ function* fetchRule({
 
 const monitorNotFound = (id: string): MapleFailure => mapleFailed(`Maple monitor "${id}" was not found.`);
 
-function* listAlertDestinations({ token, doing }: MapleTask): Effect.fn.Return<Array<AlertDestination>, MapleFailure, MapleHttp> {
-  const http = yield* MapleHttp;
-  const destinations: Array<AlertDestination> = [];
-  let maybeCursor = Option.none<string>();
-  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-    const query = {
-      limit: String(LIST_LIMIT),
-      ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
-    };
-    const answer = yield* http.read({ apiKey: token.apiKey, path: ["alerts", "destinations"], query });
-    if (!succeeded(answer)) return yield* unexpected({ answer, doing });
-    const body = yield* decoded({ schema: V2AlertDestinationListJson, answer, doing });
-    destinations.push(...body.data);
-    maybeCursor = nextCursorOf(body);
-    if (Option.isNone(maybeCursor)) break;
-  }
-  return destinations;
-}
-
-function* findFirstEscalationChainId({ token, doing }: MapleTask): Effect.fn.Return<Option.Option<string>, MapleFailure, MapleHttp> {
-  const http = yield* MapleHttp;
-  const answer = yield* http.read({ apiKey: token.apiKey, path: ["alerts", "escalation_chains"], query: { limit: "1" } });
-  if (answer.status === 404) return Option.none();
-  if (!succeeded(answer)) return yield* unexpected({ answer, doing });
-  const body = yield* decoded({ schema: V2EscalationChainListJson, answer, doing });
-  return Option.map(Arr.head(body.data), ({ id }) => id);
-}
-
 function* createDefaultEmailDestination({ token, doing }: MapleTask): Effect.fn.Return<Result.Result<string, string>, MapleFailure, MapleHttp> {
   const http = yield* MapleHttp;
   const sessionAnswer = yield* http.session({ method: "GET", path: ["session"], apiKey: token.apiKey });
@@ -520,14 +491,27 @@ function* createDefaultEmailDestination({ token, doing }: MapleTask): Effect.fn.
  * enabled org destinations -> first escalation chain -> first disabled destination -> reusable email destination.
  */
 function* resolveRuleRouting({ token, monitorName }: RuleRoutingInput): Effect.fn.Return<Result.Result<RuleRouting, string>, MapleFailure, MapleHttp> {
-  const listDoing = `creating Maple monitor "${monitorName}" (listing alert destinations)`;
-  const destinations = yield* listAlertDestinations({ token, doing: listDoing });
+  const destinations = yield* readList({
+    token,
+    path: ["alerts", "destinations"],
+    schema: V2AlertDestinationListJson,
+    doing: "creating Maple monitor (listing alert destinations)",
+    mode: "all",
+    select: (data) => data,
+  });
   const enabledIds = destinations.filter((destination) => destination.enabled).map((destination) => destination.id);
   if (enabledIds.length > 0) {
     return Result.succeed({ kind: "destinations", destinationIds: enabledIds });
   }
-  const chainDoing = `creating Maple monitor "${monitorName}" (listing escalation chains)`;
-  const maybeChainId = yield* findFirstEscalationChainId({ token, doing: chainDoing });
+  const chainIds = yield* readList({
+    token,
+    path: ["alerts", "escalation_chains"],
+    schema: V2EscalationChainListJson,
+    doing: "creating Maple monitor (listing escalation chains)",
+    mode: "firstOrMissing",
+    select: (data) => data.map(({ id }) => id),
+  });
+  const maybeChainId = Arr.head(chainIds);
   if (Option.isSome(maybeChainId)) {
     return Result.succeed({ kind: "escalationChain", escalationChainId: maybeChainId.value });
   }
@@ -574,23 +558,7 @@ export function* resolve({
     return yield* unexpected({ answer: direct, doing: `resolving Maple monitor "${target}"` });
   }
 
-  let maybeCursor = Option.none<string>();
-  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-    const query = {
-      limit: String(LIST_LIMIT),
-      ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
-    };
-    const answer = yield* http.read({ apiKey: token.apiKey, path: ["alerts", "rules"], query });
-    if (!succeeded(answer)) return yield* unexpected({ answer, doing: `resolving Maple monitor "${target}"` });
-    const body = yield* decoded({ schema: V2AlertRuleListJson, answer, doing: `resolving Maple monitor "${target}"` });
-    const maybeMatch = Arr.findFirst(body.data, (rule) => rule.tags.includes(tag) && (rule.id === target || rule.name === target));
-    if (Option.isSome(maybeMatch)) {
-      return { status: "resolved", immutableId: maybeMatch.value.id };
-    }
-    maybeCursor = nextCursorOf(body);
-    if (Option.isNone(maybeCursor)) break;
-  }
-  return { status: "not_found" };
+  return yield* resolveFromList({ ...ruleList, token, tag, target, doing: "resolving the Maple monitor" });
 }
 
 /** Creates a Maple alert rule scoped to `spec.namespace`. */
@@ -672,25 +640,13 @@ export function* list({
 }): Effect.fn.Return<Array<MonitorResource>, MapleFailure, MapleHttp> {
   const http = yield* MapleHttp;
   const tag = namespaceTag(namespace);
-  const results: Array<MonitorResource> = [];
-  let maybeCursor = Option.none<string>();
-  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-    const query = {
-      limit: String(LIST_LIMIT),
-      ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
-    };
-    const answer = yield* http.read({ apiKey: token.apiKey, path: ["alerts", "rules"], query });
-    if (!succeeded(answer)) return yield* unexpected({ answer, doing: "listing Maple monitors" });
-    const body = yield* decoded({ schema: V2AlertRuleListJson, answer, doing: "listing Maple monitors" });
-    for (const rule of body.data) {
-      if (rule.tags.includes(tag)) {
-        results.push(toMonitorResource({ namespace, rule, appUrl: http.addresses.app }));
-      }
-    }
-    maybeCursor = nextCursorOf(body);
-    if (Option.isNone(maybeCursor)) break;
-  }
-  return results;
+  return yield* readList({
+    ...ruleList,
+    token,
+    doing: "listing Maple monitors",
+    mode: "all",
+    select: (data) => data.filter((rule) => rule.tags.includes(tag)).map((rule) => toMonitorResource({ namespace, rule, appUrl: http.addresses.app })),
+  });
 }
 
 /** A field of a rule's change, or nothing for one that stays. */

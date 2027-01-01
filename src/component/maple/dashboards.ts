@@ -15,15 +15,14 @@ import type {
   DashboardWidgetQuery,
   MetricAggregation,
 } from "jive-resource-provider-observability";
-import { PAGE_FIELDS, decoded, nextCursorOf, succeeded, unexpected } from "./answers";
+import { PAGE_FIELDS, decoded, succeeded, unexpected } from "./answers";
 import { partOf } from "./call";
 import { mapleFailed, type MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
 import { namespaceTag, quoteWhereClauseValue, resolveNamespaceInReach, validateNamespaceTag } from "./monitors";
+import { readList, resolveFromList } from "./pagination";
 import { decodeMaplePublicId } from "./publicId";
 
-const LIST_LIMIT = 100;
-const MAX_LIST_PAGES = 20;
 const MAX_ATTR_FILTERS = 10;
 const WHERE_KEY_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const AGGREGATIONS: ReadonlyArray<MetricAggregation> = ["avg", "sum", "min", "max", "count", "p95", "p99"];
@@ -118,6 +117,7 @@ const V2DashboardListJson = Schema.fromJsonString(
     ...PAGE_FIELDS,
   }),
 );
+const dashboardList = { path: ["dashboards"], schema: V2DashboardListJson };
 
 function buildAttributeClauses(maybeFilter: Option.Option<Readonly<Record<string, string>>>): Result.Result<Array<string>, string> {
   const entries = Object.entries(Option.getOrElse(maybeFilter, () => ({})));
@@ -647,23 +647,7 @@ export function* resolve({
     return yield* unexpected({ answer: direct, doing: `resolving Maple dashboard "${target}"` });
   }
 
-  let maybeCursor = Option.none<string>();
-  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-    const query = {
-      limit: String(LIST_LIMIT),
-      ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
-    };
-    const answer = yield* http.read({ apiKey: token.apiKey, path: ["dashboards"], query });
-    if (!succeeded(answer)) return yield* unexpected({ answer, doing: `resolving Maple dashboard "${target}"` });
-    const body = yield* decoded({ schema: V2DashboardListJson, answer, doing: `resolving Maple dashboard "${target}"` });
-    const maybeMatch = Arr.findFirst(body.data, (dashboard) => dashboard.tags.includes(tag) && (dashboard.id === target || dashboard.name === target));
-    if (Option.isSome(maybeMatch)) {
-      return { status: "resolved", immutableId: maybeMatch.value.id };
-    }
-    maybeCursor = nextCursorOf(body);
-    if (Option.isNone(maybeCursor)) break;
-  }
-  return { status: "not_found" };
+  return yield* resolveFromList({ ...dashboardList, token, tag, target, doing: "resolving the Maple dashboard" });
 }
 
 /** Creates a Maple dashboard scoped to `spec.namespace`. */
@@ -743,26 +727,15 @@ export function* list({
   readonly parent: { readonly namespace: string };
 }): Effect.fn.Return<Array<DashboardResource>, MapleFailure, MapleHttp> {
   const http = yield* MapleHttp;
+  const appUrl = http.addresses.app;
   const tag = namespaceTag(namespace);
-  const results: Array<DashboardResource> = [];
-  let maybeCursor = Option.none<string>();
-  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-    const query = {
-      limit: String(LIST_LIMIT),
-      ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
-    };
-    const answer = yield* http.read({ apiKey: token.apiKey, path: ["dashboards"], query });
-    if (!succeeded(answer)) return yield* unexpected({ answer, doing: "listing Maple dashboards" });
-    const body = yield* decoded({ schema: V2DashboardListJson, answer, doing: "listing Maple dashboards" });
-    for (const dashboard of body.data) {
-      if (dashboard.tags.includes(tag)) {
-        results.push(toDashboardResource({ namespace, dashboard, appUrl: http.addresses.app }));
-      }
-    }
-    maybeCursor = nextCursorOf(body);
-    if (Option.isNone(maybeCursor)) break;
-  }
-  return results;
+  return yield* readList({
+    ...dashboardList,
+    token,
+    doing: "listing Maple dashboards",
+    mode: "all",
+    select: (data) => data.filter((row) => row.tags.includes(tag)).map((dashboard) => toDashboardResource({ namespace, dashboard, appUrl })),
+  });
 }
 
 /** Updates an existing Maple dashboard by `<namespace>/<id>` or bare `dashboard.id`, keeping its namespace tag and supporting optimistic concurrency. */

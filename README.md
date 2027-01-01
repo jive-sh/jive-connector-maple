@@ -28,6 +28,14 @@ A public Jive connector for [Maple](https://maple.dev), implementing `jive-resou
   - Supports relative/absolute `timeRange`, `refreshIntervalSeconds`, collapsible/tabbed `sections`, metric/PromQL/custom `variables`, typed query-builder/PromQL/raw-SQL/markdown `widgets` (encoding and decoding `display_type` on `kind: "promql"` widgets, defaulting from `panelType`, and attaching `transform.reduce_to_value` for scalar `stat`/`gauge` panels so `hbar`, `stat`, `table`, and `pie` widgets render per-series values rather than summing timeseries buckets), and optimistic concurrency via `expectedVersion`
   - Returns the live dashboard web URL (`${appUrl}/dashboards/<uuid>`, decoded from Maple's `dash_...` v2 public ID while keeping `id` and `immutableId` as the v2 public ID) on every read, create, and update
 
+## Dashboard and monitor pagination
+
+The connector requests up to 100 items per page and reads at most 20 pages per list. Pages count toward that limit even when no items match the namespace. Under [Maple’s pagination rules](https://maple.dev/docs/reference/api/#pagination), `has_more: false` ends the list even if a cursor is present. When `has_more` is true, the connector sends `next_cursor` unchanged on the next request.
+
+The connector returns `refused` if Maple omits `has_more`, indicates another page without a new, nonblank cursor, or reports more results after page 20. Monitor creation requires a complete list of alert destinations. If the connector cannot finish that list or establish whether a first escalation chain exists when needed, it creates neither a destination nor a rule.
+
+Resolving a matching immutable ID in the requested namespace takes one lookup. Otherwise, the connector checks the full list before returning a match or `not_found`. If multiple IDs match in that namespace, the connector returns `refused`. Use the immutable ID to select the intended resource.
+
 ## Regional support (US & EU)
 
 `jive-connector-maple` supports both Maple regions out of the box via `defineDeviceSignIn({ origins: ["https://app.maple.dev", "https://app.eu.maple.dev"] })`:
