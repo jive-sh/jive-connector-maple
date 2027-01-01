@@ -1,3 +1,3 @@
 import { connector } from "./connector";
 
-export const { create, get, list, update, remove, status, mute, unmute } = connector.resourceType("monitor");
+export const { create, get, list, update, remove, resolve, status, mute, unmute } = connector.resourceType("monitor");

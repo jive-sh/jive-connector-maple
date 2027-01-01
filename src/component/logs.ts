@@ -1,3 +1,3 @@
 import { connector } from "./connector";
 
-export const { create, get, list, update, remove, ingest, query } = connector.resourceType("log");
+export const { create, get, list, update, remove, resolve, ingest, query } = connector.resourceType("log");

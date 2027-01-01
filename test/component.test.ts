@@ -7,7 +7,7 @@ import schema from "../src/component/schema";
 import { mapleIdentity } from "../src/identity";
 import { API_KEY, APP, FakeMaple, SOURCE_SECRET, wire, type Json, type Poll, type Seen } from "./fake-maple";
 
-/** The component's own functions on an in-memory Convex: the grant and reach checks, and Maple behind them. */
+/** The component's own functions on an in-memory Convex: the ownership and reach checks, and Maple behind them. */
 
 const modules = {
   "/convex/_generated/api.js": async () => ({}),
@@ -23,7 +23,6 @@ const before = ENVIRONMENT.map((name) => ({ name, maybeValue: Option.fromUndefin
 
 const ORG = "acme-org";
 const OWNER = "user-1";
-const CALLER = { holder: "workflow:observability", organization: ORG };
 const [METRIC, MONITOR, LOG, DASHBOARD] = [
   { provider: "observability", resourceType: "metric" },
   { provider: "observability", resourceType: "monitor" },
@@ -65,10 +64,16 @@ let connection: string;
 const run = (name: string, args: Args) => t.action(makeFunctionReference<"action", Args, unknown>(name), args);
 const query = (name: string, args: Args) => t.query(makeFunctionReference<"query", Args, unknown>(name), args);
 const mutation = (name: string, args: Args) => t.mutation(makeFunctionReference<"mutation", Args, unknown>(name), args);
-const call = (name: string, args: Args) => run(name, { connection, caller: CALLER, ...args });
+const call = (name: string, args: Args) => run(name, { connection, organization: ORG, ...args });
 const connect = (requested: ReadonlyArray<Args> = ALL_RESOURCES, blob = JSON.stringify({ deviceCode: "dev_code_direct", region: "us" })) =>
   run("connection:connect", { organization: ORG, reach: ["*"], blob, requested: [...requested] });
-const allow = (grants: ReadonlyArray<Args>) => mutation("connection:allow", { connection, organization: ORG, holder: CALLER.holder, grants: [...grants] });
+const connectWithReach = (reach: ReadonlyArray<string>, requested: ReadonlyArray<Args> = ALL_RESOURCES) =>
+  run("connection:connect", {
+    organization: ORG,
+    reach: [...reach],
+    blob: JSON.stringify({ deviceCode: "dev_code_direct", region: "us" }),
+    requested: [...requested],
+  });
 const status = async () => first(accountsIn(await query("connection:forOrganization", { organization: ORG }))).status;
 const header = ({ headers }: Seen, name: string): string => Option.getOrThrow(Rec.get(headers, name));
 /** What Maple revoked: the API key each end of a session was sent with. */
@@ -82,19 +87,6 @@ const deletedSources = () => maple.seen.filter(({ method, path }) => method === 
 
 const useConnection = async (requested: ReadonlyArray<Args> = ALL_RESOURCES) => {
   connection = connectedAs(await connect(requested));
-  await allow(
-    [
-      { resourceType: "metric", instance: "*", permission: "read" },
-      { resourceType: "metric", instance: "*", permission: "ingest" },
-      { resourceType: "metric", instance: "prod", permission: "ingest" },
-      { resourceType: "monitor", instance: "*", permission: "read" },
-      { resourceType: "monitor", instance: "*", permission: "write" },
-      { resourceType: "log", instance: "*", permission: "read" },
-      { resourceType: "log", instance: "*", permission: "ingest" },
-      { resourceType: "dashboard", instance: "*", permission: "read" },
-      { resourceType: "dashboard", instance: "*", permission: "write" },
-    ].filter(({ resourceType }) => requested.some((one) => one["resourceType"] === resourceType)),
-  );
   maple.seen = [];
 };
 
@@ -208,6 +200,27 @@ describe("the connection", () => {
 
   test("exposes no post-sign-in setup steps through connection.setupSteps", async () => {
     expect(await query("connection:setupSteps", {})).toEqual([]);
+  });
+
+  test("drains deprecated grants table rows in bounded batches via connection.clearGrants", async () => {
+    await useConnection();
+    await t.run(async ({ db }) => {
+      const connId = Option.getOrThrow(Option.fromNullOr(db.normalizeId("connections", connection)));
+      for (const instance of ["prod/a", "prod/b", "prod/c"]) {
+        await db.insert("grants", {
+          connection: connId,
+          holder: "workflow:legacy",
+          organization: ORG,
+          resourceType: "monitor",
+          instance,
+          permission: "read",
+          names: "resource",
+        });
+      }
+    });
+    expect(await mutation("connection:clearGrants", { limit: 2 })).toEqual({ deleted: 2, done: false });
+    expect(await mutation("connection:clearGrants", { limit: 2 })).toEqual({ deleted: 1, done: true });
+    expect(await mutation("connection:clearGrants", {})).toEqual({ deleted: 0, done: true });
   });
 
   test("gives no job a credential", async () => {
@@ -517,7 +530,6 @@ describe("the device sign-in", () => {
     delete process.env["MAPLE_APP_URL"];
     const connected = await poll(startedAs(await start({ inputs })));
     connection = reader(Schema.Struct({ connectionId: Schema.String }))(connected).connectionId;
-    await allow([{ resourceType: "monitor", instance: "*", permission: "write" }]);
     const spec = { namespace: "prod", name: "m", message: "", threshold: 1, operator: "gt", windowSeconds: 60, query: { kind: "raw", expression: "SELECT 1" } };
     expect(await call("monitors:create", { spec })).toMatchObject({ status: "ready", resource: { url: `${app}/alerts/rules/alrt_2` } });
   });
@@ -759,10 +771,20 @@ describe("metrics", () => {
     expect(last(sentMetrics)).not.toContain('"none"');
   });
 
-  test("take nothing for a namespace that isn't granted by name", async () => {
+  test("take nothing for a namespace outside the connection's reach", async () => {
+    connection = connectedAs(await connectWithReach(["prod"]));
+    maple.seen = [];
     expect(await call("metrics:ingestBatch", { id: "staging", metrics: [{ name: "a", samples: [{ timestamp: 1, value: 1, kind: "gauge" }] }] })).toMatchObject({
       status: "refused",
     });
+    expect(maple.seen).toEqual([]);
+  });
+
+  test("resolve to their canonical namespace/name id within reach", async () => {
+    connection = connectedAs(await connectWithReach(["prod"]));
+    maple.seen = [];
+    expect(await call("metrics:resolve", { name: "prod/http.requests" })).toEqual({ status: "resolved", immutableId: "prod/http.requests" });
+    expect(await call("metrics:resolve", { name: "staging/http.requests" })).toMatchObject({ status: "refused" });
     expect(maple.seen).toEqual([]);
   });
 
@@ -1175,29 +1197,69 @@ describe("monitors", () => {
     expect(maple.seen).toEqual([]);
   });
 
-  test("are not created through a grant that names one", async () => {
-    await allow([{ resourceType: "monitor", instance: "prod/alrt_9", permission: "write", immutableId: "alrt_9" }]);
-    expect(await create()).toMatchObject({ status: "refused" });
-    expect(maple.seen).toEqual([]);
+  test("resolve <namespace>/<name-or-id> to bare Maple rule IDs and accept bare IDs across all operations within reach", async () => {
+    ({ id, immutableId: rule } = monitorIn(await create({ name: "high-errors" })));
+    maple.seen = [];
+
+    // Resolve by rule ID (direct GET) and by rule name (paginated list fallback) both return bare rule ID (no "/").
+    expect(await call("monitors:resolve", { name: id })).toEqual({ status: "resolved", immutableId: rule });
+    expect(rule.includes("/")).toBe(false);
+    expect(await call("monitors:resolve", { name: "prod/high-errors" })).toEqual({ status: "resolved", immutableId: rule });
+    expect(await call("monitors:resolve", { name: `staging/${rule}` })).toEqual({ status: "not_found" });
+    expect(await call("monitors:resolve", { name: "prod/missing-rule" })).toEqual({ status: "not_found" });
+
+    // Bare rule ID works directly on get, update, status, mute, unmute, and remove.
+    expect(await call("monitors:get", { id: rule })).toMatchObject({ status: "found", resource: { id, immutableId: rule, namespace: "prod" } });
+    expect(await call("monitors:update", { id: rule, changes: { threshold: 42 } })).toMatchObject({
+      status: "ready",
+      resource: { id, immutableId: rule, threshold: 42 },
+    });
+    expect(await call("monitors:status", { id: rule })).toMatchObject({ status: "found", enabled: true });
+    const at = soon();
+    const muted = reader(Schema.Struct({ status: Schema.Literal("muted"), silenceId: Schema.String }))(
+      await call("monitors:mute", { id: rule, until: at, reason: "maintenance" }),
+    );
+    expect(await call("monitors:unmute", { id: rule, silenceId: muted.silenceId })).toEqual({ status: "unmuted" });
+    expect(await call("monitors:remove", { id: rule })).toEqual({ status: "removed" });
+    expect(await call("monitors:get", { id: rule })).toEqual({ status: "missing" });
   });
 
-  test("are read, changed and removed only as the one a grant pins", async () => {
-    await useMonitor();
-    const pinned = (immutableId: string) =>
-      allow((["read", "write"] as const).map((permission) => ({ resourceType: "monitor", instance: id, permission, immutableId })));
-    await pinned("alrt_other");
-    expect(await call("monitors:get", { id })).toEqual({ status: "missing" });
-    expect(await call("monitors:update", { id, changes: { threshold: 1 } })).toEqual({ status: "missing" });
-    expect(await call("monitors:remove", { id })).toEqual({ status: "missing" });
-    for (const [name, args] of Object.entries({ status: {}, mute: { until: soon(), reason: "r" }, unmute: {} })) {
-      expect(await call(`monitors:${name}`, { id, ...args })).toMatchObject({
+  test("refuse bare rule IDs whose ns:<namespace> tag is outside the connection's reach or missing", async () => {
+    ({ immutableId: rule } = monitorIn(await create({ namespace: "staging", name: "staging-errors" })));
+    const prodOnly = connectedAs(await connectWithReach(["prod"]));
+    const callProdOnly = (name: string, args: Args) => run(name, { connection: prodOnly, organization: ORG, ...args });
+    maple.seen = [];
+
+    // Out-of-reach resolve is rejected before calling Maple.
+    expect(await callProdOnly("monitors:resolve", { name: `staging/${rule}` })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('doesn\'t reach "staging"'),
+    });
+    expect(maple.seen).toEqual([]);
+
+    // Out-of-reach bare rule ID is refused on every read, write, and operation without issuing any mutation to Maple.
+    for (const [name, args] of Object.entries({
+      get: {},
+      update: { changes: { threshold: 1 } },
+      remove: {},
+      status: {},
+      mute: { until: soon(), reason: "r" },
+      unmute: {},
+    })) {
+      expect(await callProdOnly(`monitors:${name}`, { id: rule, ...args })).toMatchObject({
         status: "refused",
-        reason: expect.stringContaining(`Maple monitor "${id}" was not found.`),
+        reason: expect.stringContaining('doesn\'t reach "staging"'),
       });
     }
-    expect(maple.seen).toEqual([]);
-    await pinned(rule);
-    expect(await call("monitors:get", { id })).toMatchObject({ status: "found" });
+    expect(maple.seen.every(({ method, path }) => method === "GET" && path === `${RULES}/${rule}`)).toBe(true);
+
+    // Untagged rule is also refused when addressed by bare ID.
+    const untagged = { ...Option.getOrThrow(Option.fromUndefinedOr(maple.rules.get(rule))), id: "alrt_untagged", tags: ["team-ops"] };
+    maple.rules.set("alrt_untagged", untagged);
+    expect(await call("monitors:get", { id: "alrt_untagged" })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("no namespace tag"),
+    });
   });
 
   test("of another namespace are never read, changed, muted or removed", async () => {
@@ -1691,6 +1753,14 @@ describe("logs", () => {
     expect(maple.seen).toEqual([]);
   });
 
+  test("resolve to their canonical namespace/stream id within reach", async () => {
+    connection = connectedAs(await connectWithReach(["prod"]));
+    maple.seen = [];
+    expect(await call("logs:resolve", { name: "prod/api-gateway" })).toEqual({ status: "resolved", immutableId: "prod/api-gateway" });
+    expect(await call("logs:resolve", { name: "staging/api-gateway" })).toMatchObject({ status: "refused" });
+    expect(maple.seen).toEqual([]);
+  });
+
   test("say what failed at Maple", async () => {
     maple.maybeEveryCall = Option.some(answering({}, 500));
     expect(await call("logs:list", { parent: { namespace: "prod" } })).toMatchObject({
@@ -1881,10 +1951,61 @@ describe("dashboards", () => {
     expect(maple.seen).toEqual([]);
   });
 
-  test("respect pinned immutableId grants", async () => {
-    const created = dashboardIn(await call("dashboards:create", { spec: SPEC }));
-    await allow([{ resourceType: "dashboard", instance: created.id, permission: "read", immutableId: "dash_other" }]);
-    expect(await call("dashboards:get", { id: created.id })).toEqual({ status: "missing" });
+  test("resolve <namespace>/<name-or-id> to bare Maple dashboard IDs and accept bare IDs within reach", async () => {
+    const created = dashboardIn(await call("dashboards:create", { spec: { ...SPEC, name: "ops-overview" } }));
+    maple.seen = [];
+
+    expect(await call("dashboards:resolve", { name: created.id })).toEqual({ status: "resolved", immutableId: created.immutableId });
+    expect(created.immutableId.includes("/")).toBe(false);
+    expect(await call("dashboards:resolve", { name: "prod/ops-overview" })).toEqual({ status: "resolved", immutableId: created.immutableId });
+    expect(await call("dashboards:resolve", { name: `staging/${created.immutableId}` })).toEqual({ status: "not_found" });
+    expect(await call("dashboards:resolve", { name: "prod/missing-dashboard" })).toEqual({ status: "not_found" });
+
+    // Bare dashboard ID works directly on get, update, and remove.
+    expect(await call("dashboards:get", { id: created.immutableId })).toMatchObject({
+      status: "found",
+      resource: { id: created.id, immutableId: created.immutableId, namespace: "prod" },
+    });
+    expect(await call("dashboards:update", { id: created.immutableId, changes: { name: "ops-overview-v2", expectedVersion: 1 } })).toMatchObject({
+      status: "ready",
+      resource: { id: created.id, immutableId: created.immutableId, name: "ops-overview-v2", version: 2 },
+    });
+    expect(await call("dashboards:remove", { id: created.immutableId })).toEqual({ status: "removed" });
+    expect(await call("dashboards:get", { id: created.immutableId })).toEqual({ status: "missing" });
+  });
+
+  test("refuse bare dashboard IDs whose ns:<namespace> tag is outside the connection's reach or missing", async () => {
+    const staging = dashboardIn(await call("dashboards:create", { spec: { ...SPEC, namespace: "staging", name: "staging-board" } }));
+    const prodOnly = connectedAs(await connectWithReach(["prod"]));
+    const callProdOnly = (name: string, args: Args) => run(name, { connection: prodOnly, organization: ORG, ...args });
+    maple.seen = [];
+
+    expect(await callProdOnly("dashboards:resolve", { name: `staging/${staging.immutableId}` })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('doesn\'t reach "staging"'),
+    });
+    expect(maple.seen).toEqual([]);
+
+    expect(await callProdOnly("dashboards:get", { id: staging.immutableId })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('doesn\'t reach "staging"'),
+    });
+    expect(await callProdOnly("dashboards:update", { id: staging.immutableId, changes: { name: "Hijack" } })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('doesn\'t reach "staging"'),
+    });
+    expect(await callProdOnly("dashboards:remove", { id: staging.immutableId })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('doesn\'t reach "staging"'),
+    });
+    expect(maple.seen.every(({ method, path }) => method === "GET" && path === `/v2/dashboards/${staging.immutableId}`)).toBe(true);
+
+    const untagged = { ...Option.getOrThrow(Option.fromUndefinedOr(maple.dashboards.get(staging.immutableId))), id: "dash_untagged", tags: ["ops"] };
+    maple.dashboards.set("dash_untagged", untagged);
+    expect(await call("dashboards:get", { id: "dash_untagged" })).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("no namespace tag"),
+    });
   });
 
   test("decode v2 dashboard public IDs to raw UUIDs in web URLs while keeping v2 public IDs for API calls", async () => {
