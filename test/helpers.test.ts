@@ -3,16 +3,10 @@ import { Effect, Option, Result } from "effect";
 import { credentialFor, needsIngestSource, resourcesCoveredBy } from "../src/credential";
 import { mapleIdentity } from "../src/identity";
 import { errorDetailOf, unexpected } from "../src/component/maple/answers";
-import {
-  encodeDashboardVariable,
-  encodeDashboardWidget,
-  encodeTimeRange,
-  panelTypeToMaple,
-  parseWhereClause,
-  promqlDisplayTypeFor,
-} from "../src/component/maple/dashboards";
+import { encodeDashboardVariable, encodeDashboardWidget, encodeTimeRange, panelTypeToMaple, promqlDisplayTypeFor } from "../src/component/maple/dashboards";
 import {
   buildMapleRuleQueryFields,
+  parseWhereClause,
   quoteWhereClauseValue,
   validateMonitorName,
   validateNamespaceTag,
@@ -956,24 +950,20 @@ describe("dashboard encoding", () => {
   });
 
   test("parseWhereClause strips namespace clauses and parses quote-aware AND-delimited metric filters", () => {
-    expect(parseWhereClause('service.name = "prod"')).toEqual({ maybeSearch: Option.none(), maybeSeverity: Option.none(), filter: {} });
+    expect(parseWhereClause('service.name = "prod"')).toEqual({ search: "", maybeSeverity: Option.none(), filter: {} });
 
     const metricClause =
       'service.name = "prod AND staging" AND attr.http.route = "/api AND /v2" AND attr.note = \'say "hi" AND bye\' AND attr.path = "C:\\logs\\app" AND attr.empty = ""';
     expect(parseWhereClause(metricClause)).toEqual({
-      maybeSearch: Option.none(),
+      search: "",
       maybeSeverity: Option.none(),
       filter: { "http.route": "/api AND /v2", note: 'say "hi" AND bye', path: "C:\\logs\\app", empty: "" },
     });
   });
 
-  test("parseWhereClause unescapes backslash-escaped quotes and backslashes inside quoted strings without splitting on AND", () => {
-    const escapedClause = 'service.name = "prod" AND attr.msg = "say \\"hello\\" AND \\\\world" AND attr.dir = "C:\\\\logs\\\\"';
-    expect(parseWhereClause(escapedClause)).toEqual({
-      maybeSearch: Option.none(),
-      maybeSeverity: Option.none(),
-      filter: { msg: 'say "hello" AND \\world', dir: "C:\\logs\\" },
-    });
+  test("parseWhereClause preserves literal backslashes and skips grouped expressions", () => {
+    const clause = 'attr.dir = "\\\\host\\share\\" AND (attr.x = "1" AND attr.y = "2" AND attr.z = "3") AND attr.next = "ok"';
+    expect(parseWhereClause(clause).filter).toEqual({ dir: "\\\\host\\share\\", next: "ok" });
   });
 
   test.each([
@@ -985,17 +975,17 @@ describe("dashboard encoding", () => {
   ])("parseWhereClause decodes log search, $wireSeverity severity, and attribute filters", ({ wireSeverity, expected }) => {
     const logClause = `resource.service.namespace = "prod" AND body contains "timeout AND retry" AND severity = "${wireSeverity}" AND attr.service = "api-gateway" AND attr.region = "us-east"`;
     expect(parseWhereClause(logClause)).toEqual({
-      maybeSearch: Option.some("timeout AND retry"),
+      search: "timeout AND retry",
       maybeSeverity: Option.some(expected),
       filter: { service: "api-gateway", region: "us-east" },
     });
   });
 
   test("parseWhereClause safely ignores malformed, unrecognized, and hand-edited Maple UI clauses", () => {
-    expect(parseWhereClause("")).toEqual({ maybeSearch: Option.none(), maybeSeverity: Option.none(), filter: {} });
+    expect(parseWhereClause("")).toEqual({ search: "", maybeSeverity: Option.none(), filter: {} });
     const messyClause =
       'service.name = "prod" AND (status >= 500 OR status = 429) AND severity = "ERROR" AND severity = "notice" AND attr.env = "prod" OR attr.env = "staging" AND attr.__proto__ = "bad" AND attr.valid = "ok" AND attr.broken = "unterminated';
-    expect(parseWhereClause(messyClause)).toEqual({ maybeSearch: Option.none(), maybeSeverity: Option.some("error"), filter: { valid: "ok" } });
+    expect(parseWhereClause(messyClause)).toEqual({ search: "", maybeSeverity: Option.some("error"), filter: { valid: "ok" } });
   });
 
   test("encodeDashboardWidget and parseWhereClause round-trip log and metric filters with spaces, quotes, backslashes, and AND", () => {
@@ -1019,7 +1009,7 @@ describe("dashboard encoding", () => {
         data_source: { kind: "query", queries: [{ data_source: "logs", where_clause: expectedWhere }] },
       });
       expect(parseWhereClause(expectedWhere)).toEqual({
-        maybeSearch: Option.some('failed "checkout" AND retried'),
+        search: 'failed "checkout" AND retried',
         maybeSeverity: Option.some("error"),
         filter: { service: "checkout worker", path: "C:\\var\\log", route: "/pay AND /refund" },
       });

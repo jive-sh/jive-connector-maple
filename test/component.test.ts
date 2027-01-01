@@ -1165,6 +1165,7 @@ describe("monitors", () => {
   test.each([
     { name: "metric", asked: { kind: "metric", metric: "cpu", aggregation: "p95" } },
     { name: "log", asked: { kind: "log", search: "timeout", severity: "error", filter: { service: "checkout", "order.id": "it's 5" } } },
+    { name: "log with quoted AND", asked: { kind: "log", search: "timeout AND retry", filter: { dir: "C:\\logs\\", region: "us" } } },
     { name: "log, with neither text nor severity,", asked: { kind: "log", search: "" } },
     { name: "raw", asked: { kind: "raw", expression: "SELECT count() AS value FROM logs WHERE $__orgFilter AND $__timeFilter(Timestamp)" } },
   ])("of a $name query read back as they were written", async ({ asked }) => {
@@ -1951,7 +1952,7 @@ describe("dashboards", () => {
           aggregation: "sum",
           metricType: "sum",
           resultShape: "timeseries",
-          filter: { "http.route": "/checkout AND /pay", message: 'say "hello" AND retry', path: "C:\\logs\\app", region: "us east 1" },
+          filter: { "http.route": "/checkout AND /pay", message: 'say "hello" AND retry', path: "\\\\host\\share\\", region: "us east 1" },
           groupBy: ["status"],
         },
       },
@@ -1979,7 +1980,7 @@ describe("dashboards", () => {
         layout: { x: 0, y: index * 4, w: 12, h: 4 },
         query: {
           kind: "log",
-          search: `failed "${severity}" AND retried`,
+          search: `  failed "${severity}" AND retried  `,
           severity,
           resultShape: "list",
           filter: { service: "checkout worker", "error.code": "E_TIMEOUT AND E_RESET", path: "C:\\var\\log" },
@@ -2028,7 +2029,7 @@ describe("dashboards", () => {
                 metric_name: "http.requests",
                 aggregation: "sum",
                 where_clause:
-                  'service.name = "prod" AND status_code >= 500 AND (attr.a = "1" OR attr.b = "2") AND attr.msg = "escaped \\"AND\\" \\\\ok" AND attr.bad = "unterminated',
+                  'service.name = "prod" AND status_code >= 500 AND (attr.a = "1" OR attr.b = "2") AND attr.msg = \'escaped "AND" \\\\ok\' AND attr.bad = "unterminated',
               },
             ],
           },
@@ -2048,7 +2049,7 @@ describe("dashboards", () => {
                 data_source: "logs",
                 aggregation: "count",
                 where_clause:
-                  'resource.service.namespace = "prod" AND body contains "panic \\"oom\\" AND crash" AND severity = "FATAL" AND severity = "unknown" AND custom_fn(x) != 1 AND attr.env = "prod"',
+                  'resource.service.namespace = "prod" AND body contains \'panic "oom" AND crash\' AND severity = "FATAL" AND severity = "unknown" AND custom_fn(x) != 1 AND attr.env = "prod"',
               },
             ],
           },
@@ -2058,7 +2059,7 @@ describe("dashboards", () => {
 
     const fetched = await call("dashboards:get", { id: `prod/${customDashboardId}` });
     expect(widgetQueriesIn(fetched)).toEqual([
-      { kind: "metric", metric: "http.requests", aggregation: "sum", resultShape: "timeseries", filter: { msg: 'escaped "AND" \\ok' } },
+      { kind: "metric", metric: "http.requests", aggregation: "sum", resultShape: "timeseries", filter: { msg: 'escaped "AND" \\\\ok' } },
       { kind: "log", search: 'panic "oom" AND crash', severity: "fatal", resultShape: "list", filter: { env: "prod" } },
     ]);
   });
