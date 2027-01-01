@@ -658,7 +658,13 @@ export function* resolve({
 }
 
 /** Creates a Maple dashboard scoped to `spec.namespace`. */
-export function* create({ token, spec }: { readonly token: MapleToken; readonly spec: DashboardSpec }): Effect.fn.Return<
+export function* create({
+  token,
+  spec,
+}: {
+  readonly token: MapleToken;
+  readonly spec: DashboardSpec;
+}): Effect.fn.Return<
   { readonly status: "ready"; readonly resource: DashboardResource } | { readonly status: "refused"; readonly reason: string },
   MapleFailure,
   MapleHttp

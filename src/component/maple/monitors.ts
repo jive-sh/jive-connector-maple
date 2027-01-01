@@ -594,7 +594,13 @@ export function* resolve({
 }
 
 /** Creates a Maple alert rule scoped to `spec.namespace`. */
-export function* create({ token, spec }: { readonly token: MapleToken; readonly spec: MonitorSpec }): Effect.fn.Return<
+export function* create({
+  token,
+  spec,
+}: {
+  readonly token: MapleToken;
+  readonly spec: MonitorSpec;
+}): Effect.fn.Return<
   { readonly status: "ready"; readonly resource: MonitorResource } | { readonly status: "refused"; readonly reason: string },
   MapleFailure,
   MapleHttp
