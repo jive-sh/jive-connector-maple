@@ -594,13 +594,7 @@ export function* resolve({
 }
 
 /** Creates a Maple alert rule scoped to `spec.namespace`. */
-export function* create({
-  token,
-  spec,
-}: {
-  readonly token: MapleToken;
-  readonly spec: MonitorSpec;
-}): Effect.fn.Return<
+export function* create({ token, spec }: { readonly token: MapleToken; readonly spec: MonitorSpec }): Effect.fn.Return<
   { readonly status: "ready"; readonly resource: MonitorResource } | { readonly status: "refused"; readonly reason: string },
   MapleFailure,
   MapleHttp
@@ -797,12 +791,7 @@ function stateOf({
 const encodeLastTriggeredAt = Schema.encodeSync(Schema.Struct({ lastTriggeredAt: Schema.OptionFromNullOr(Schema.Number) }));
 
 /** Composes live monitor status from Maple's rule, latest incident, active silences, and latest check. */
-export function* status({
-  token,
-  id,
-  parts,
-  reach,
-}: CallOf<"monitor", "status">): Effect.fn.Return<AnswerOf<"monitor", "status">, MapleFailure, MapleHttp> {
+export function* status({ token, id, parts, reach }: CallOf<"monitor", "status">): Effect.fn.Return<AnswerOf<"monitor", "status">, MapleFailure, MapleHttp> {
   const maybeFound = yield* fetchRule({ token, id, parts, reach });
   if (Option.isNone(maybeFound)) return yield* monitorNotFound(id);
   const { namespace, monitor, rule } = maybeFound.value;
