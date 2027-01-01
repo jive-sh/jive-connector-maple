@@ -7,7 +7,7 @@ import { API_KEY, APP, FakeMaple, wire } from "./fake-maple";
 
 /**
  * Real HTTP wire-contract & pagination tests for `jive-connector-maple`:
- * - Multi-page cursor pagination & 20-page cursor-loop cap on `monitors:list` and `dashboards:list`
+ * - Complete pagination for monitor and dashboard lists, name lookups, and monitor routing
  * - Dashboard cross-namespace isolation, optimistic concurrency 409, PATCH/DELETE 404, and bare-ID reach enforcement
  * - `401 -> SignInExpired` vs `403`/`429 (Retry-After)`/`503`/malformed-JSON across monitors, dashboards, and metrics
  * - `connection:request` replacement warnings and subset resource-type gating with zero HTTP leakage
@@ -99,7 +99,7 @@ afterAll(async () => {
 });
 
 describe("multi-page pagination and loop protection", () => {
-  test("paginates monitors:list and dashboards:list across cursors, filters other namespaces, and caps infinite cursor loops at 20 pages", async () => {
+  test("paginates monitors:list and dashboards:list across cursors and filters other namespaces", async () => {
     maple.answers.set("GET /v2/alerts/rules", (req) => {
       const cursor = Option.getOrElse(Option.fromUndefinedOr(req.query["cursor"]), () => "");
       if (cursor === "") {
@@ -146,15 +146,99 @@ describe("multi-page pagination and loop protection", () => {
       Schema.Struct({ status: Schema.Literal("listed"), resources: Schema.Array(Schema.Struct({ id: Schema.String })) }),
     )(await run("dashboards:list", { connection, organization: ORG, parent: { namespace: "prod" } }));
     expect(dashboards.resources.map(({ id }) => id)).toEqual(["prod/d1", "prod/d2"]);
+  });
 
-    // Infinite cursor loop terminates at MAX_LIST_PAGES (20) rather than hanging.
-    maple.seen = [];
+  test("refuses repeated dashboard cursors without disclosing them", async () => {
     maple.answers.set("GET /v2/dashboards", () =>
-      Response.json({ object: "list", data: [dashboardFixture("d-loop", "prod")], has_more: true, next_cursor: "stuck" }),
+      Response.json({ object: "list", data: [dashboardFixture("d-loop", "prod")], has_more: true, next_cursor: `private-cursor-${API_KEY}` }),
     );
     const looped = await run("dashboards:list", { connection, organization: ORG, parent: { namespace: "prod" } });
-    expect(looped).toMatchObject({ status: "listed" });
-    expect(maple.sent("GET", "/v2/dashboards")).toHaveLength(20);
+    expect(looped).toEqual({ status: "refused", reason: expect.stringContaining("repeated a cursor") });
+    expect(JSON.stringify(looped)).not.toContain("private-cursor");
+    expect(JSON.stringify(looped)).not.toContain(API_KEY);
+    expect(maple.sent("GET", "/v2/dashboards")).toHaveLength(2);
+  });
+
+  test.each([
+    { name: "no cursor", fields: "{}" },
+    { name: "a null cursor", fields: '{"next_cursor":null}' },
+    { name: "an empty cursor", fields: '{"next_cursor":""}' },
+    { name: "a blank cursor", fields: '{"next_cursor":"   "}' },
+  ])("refuses more results with $name", async ({ fields }) => {
+    maple.answers.set("GET /v2/dashboards", () => Response.json({ data: [dashboardFixture("d1", "prod")], has_more: true, ...wire(fields) }));
+    const result = await run("dashboards:list", { connection, organization: ORG, parent: { namespace: "prod" } });
+    expect(result).toEqual({ status: "refused", reason: expect.stringContaining("without a usable cursor") });
+    expect(maple.seen).toHaveLength(1);
+  });
+
+  test.each([{ fields: "{}" }, { fields: '{"next_cursor":"more"}' }])("requires an explicit end signal with $fields", async ({ fields }) => {
+    maple.answers.set("GET /v2/alerts/rules", () => Response.json({ data: [], ...wire(fields) }));
+    const result = await run("monitors:list", { connection, organization: ORG, parent: { namespace: "prod" } });
+    expect(result).toEqual({ status: "refused", reason: expect.stringContaining("whether the list was complete") });
+    expect(maple.seen).toHaveLength(1);
+  });
+
+  const resources = [
+    { module: "dashboards", path: "/v2/dashboards", fixture: dashboardFixture },
+    { module: "monitors", path: "/v2/alerts/rules", fixture: ruleFixture },
+  ];
+
+  test.each(resources)("$module accept a final twentieth page and refuse a twenty-first", async ({ module, path, fixture }) => {
+    const list = () => run(`${module}:list`, { connection, organization: ORG, parent: { namespace: "prod" } });
+    for (const total of [20, 21]) {
+      maple.seen = [];
+      maple.answers.set(`GET ${path}`, ({ query }) => {
+        const page = Number(Option.getOrElse(Option.fromUndefinedOr(query["cursor"]), () => "1"));
+        return Response.json({ data: [fixture(String(page), "prod")], has_more: page < total, next_cursor: String(page + 1) });
+      });
+      const result = await list();
+      expect(maple.sent("GET", path)).toHaveLength(20);
+      if (total === 20) {
+        expect(result).toMatchObject({ status: "listed", resources: Array.from({ length: 20 }, (_, i) => ({ id: `prod/${i + 1}` })) });
+      } else {
+        expect(result).toEqual({ status: "refused", reason: expect.stringContaining("exceeds 20 pages") });
+      }
+    }
+  });
+
+  test.each(resources)("$module require a complete scan to establish a match or absence", async ({ module, path, fixture }) => {
+    const resolve = (name: string) => run(`${module}:resolve`, { connection, organization: ORG, name: `prod/${name}` });
+    const first = { ...fixture("first", "prod"), name: "overview" };
+    maple.answers.set(`GET ${path}/first`, () => Response.json(first));
+    maple.answers.set(`GET ${path}`, ({ query }) => {
+      const cursor = Option.getOrElse(Option.fromUndefinedOr(query["cursor"]), () => "");
+      return Response.json({ data: cursor === "" ? [first] : [], has_more: true, next_cursor: cursor === "a+b/=" ? "b" : "a+b/=" });
+    });
+    expect(await resolve("first")).toEqual({ status: "resolved", immutableId: "first" });
+    expect(maple.sent("GET", path)).toHaveLength(0);
+    for (const name of ["overview", "missing"]) {
+      maple.seen = [];
+      expect(await resolve(name)).toEqual({ status: "refused", reason: expect.stringContaining("repeated a cursor") });
+      expect(maple.sent("GET", path).map(({ query }) => query)).toEqual([{ limit: "100" }, { limit: "100", cursor: "a+b/=" }, { limit: "100", cursor: "b" }]);
+    }
+  });
+
+  test.each(resources)("$module refuse a missing name when Maple still has results after page 20", async ({ module, path }) => {
+    maple.answers.set(`GET ${path}`, () => Response.json({ data: [], has_more: true, next_cursor: String(maple.seen.length) }));
+    const result = await run(`${module}:resolve`, { connection, organization: ORG, name: "prod/missing" });
+    expect(result).toEqual({ status: "refused", reason: expect.stringContaining("exceeds 20 pages") });
+    expect(maple.sent("GET", path)).toHaveLength(20);
+  });
+
+  test.each(resources)("$module refuse ambiguous names only within the requested namespace", async ({ module, path, fixture }) => {
+    const resolve = () => run(`${module}:resolve`, { connection, organization: ORG, name: "prod/overview" });
+    for (const namespace of ["staging", "prod"]) {
+      maple.answers.set(`GET ${path}`, ({ query }) => {
+        const first = Option.isNone(Option.fromUndefinedOr(query["cursor"]));
+        const row = first ? fixture("first", "prod") : fixture("second", namespace);
+        return Response.json({ data: [{ ...row, name: "overview" }], has_more: first, next_cursor: "second" });
+      });
+      if (namespace === "staging") {
+        expect(await resolve()).toEqual({ status: "resolved", immutableId: "first" });
+      } else {
+        expect(await resolve()).toEqual({ status: "refused", reason: expect.stringContaining("multiple resources match") });
+      }
+    }
   });
 
   test("paginates alert destinations during monitors:create and attaches enabled destinations across pages", async () => {

@@ -1293,10 +1293,69 @@ describe("monitors", () => {
     expect(maple.seen.map(({ query: asked }) => asked)).toEqual([{ limit: "100" }, { limit: "100", cursor: "second" }]);
   });
 
-  test("are listed from twenty pages at most", async () => {
+  test("refuse a repeated cursor before fetching the same page again", async () => {
     maple.answers.set(`GET ${RULES}`, answering({ data: [], has_more: true, next_cursor: "more" }));
-    expect(await call("monitors:list", { parent: { namespace: "prod" } })).toEqual({ status: "listed", resources: [] });
+    expect(await call("monitors:list", { parent: { namespace: "prod" } })).toEqual({ status: "refused", reason: expect.stringContaining("repeated a cursor") });
+    expect(maple.seen).toHaveLength(2);
+  });
+
+  test.each([
+    { name: "no destinations yet", data: [] },
+    { name: "an enabled destination", data: [{ id: "dest_first", enabled: true }] },
+    { name: "a disabled destination", data: [{ id: "dest_disabled", enabled: false }] },
+  ])("stop before choosing a route or writing when an incomplete page has $name", async ({ data }) => {
+    maple.answers.set("GET /v2/alerts/destinations", answering({ data, has_more: true }));
+    expect(await create()).toEqual({ status: "refused", reason: expect.stringContaining("without a usable cursor") });
+    expect(maple.seen.map(({ method, path }) => ({ method, path }))).toEqual([{ method: "GET", path: "/v2/alerts/destinations" }]);
+  });
+
+  test("never create a default destination or rule after the destination page limit", async () => {
+    const path = "/v2/alerts/destinations";
+    maple.answers.set(`GET ${path}`, () => Response.json({ data: [], has_more: true, next_cursor: String(maple.seen.length) }));
+    expect(await create()).toEqual({ status: "refused", reason: expect.stringContaining("exceeds 20 pages") });
     expect(maple.seen).toHaveLength(20);
+    expect(maple.sent("GET", path)).toHaveLength(20);
+  });
+
+  test("never provision a destination on an incomplete search for the first escalation chain", async () => {
+    maple.destinations = [];
+    maple.answers.set("GET /v2/alerts/escalation_chains", answering({ data: [], has_more: true, next_cursor: "same" }));
+    expect(await create()).toEqual({ status: "refused", reason: expect.stringContaining("repeated a cursor") });
+    expect(maple.seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /v2/alerts/destinations",
+      "GET /v2/alerts/escalation_chains",
+      "GET /v2/alerts/escalation_chains",
+    ]);
+  });
+
+  test("follow empty pages only until the first escalation chain", async () => {
+    maple.destinations = [];
+    const path = "/v2/alerts/escalation_chains";
+    maple.answers.set(
+      `GET ${path}`,
+      pages((cursor) =>
+        cursor === "first" ? { data: [], has_more: true, next_cursor: "second" } : { data: [{ id: "esc_first" }], has_more: true, next_cursor: "third" },
+      ),
+    );
+    expect(await create()).toMatchObject({ status: "ready" });
+    expect(maple.sent("GET", path).map(({ query }) => query)).toEqual([{ limit: "1" }, { limit: "1", cursor: "second" }]);
+    expect(maple.bodies("POST", RULES)).toMatchObject([{ thresholds: [{ escalation_chain_id: "esc_first" }] }]);
+  });
+
+  test("treat a missing escalation chain endpoint as unavailable only on the first request", async () => {
+    const path = "/v2/alerts/escalation_chains";
+    maple.destinations = [{ id: "disabled", enabled: false }];
+    maple.answers.set(`GET ${path}`, answering({}, 404));
+    expect(await create()).toMatchObject({ status: "ready" });
+    expect(maple.bodies("POST", RULES)).toMatchObject([{ destination_ids: ["disabled"] }]);
+
+    maple.seen = [];
+    maple.answers.set(`GET ${path}`, () => {
+      if (maple.sent("GET", path).length === 1) return Response.json({ data: [], has_more: true, next_cursor: "second" });
+      return Response.json({}, { status: 404 });
+    });
+    expect(await create()).toEqual({ status: "refused", reason: expect.stringContaining("HTTP 404") });
+    expect(maple.seen.every(({ method }) => method === "GET")).toBe(true);
   });
 
   test.each([
