@@ -566,9 +566,18 @@ function encodeWidgets(namespace: string, widgets: ReadonlyArray<DashboardWidget
   return Result.succeed(encoded);
 }
 
-type DashboardTarget =
-  | { readonly kind: "scoped"; readonly namespace: string; readonly dashboard: string }
-  | { readonly kind: "opaque"; readonly dashboard: string };
+interface ScopedDashboardTarget {
+  readonly kind: "scoped";
+  readonly namespace: string;
+  readonly dashboard: string;
+}
+
+interface OpaqueDashboardTarget {
+  readonly kind: "opaque";
+  readonly dashboard: string;
+}
+
+type DashboardTarget = ScopedDashboardTarget | OpaqueDashboardTarget;
 
 function parseDashboardTarget({
   id,
