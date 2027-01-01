@@ -13,6 +13,7 @@ import type {
   DashboardVariable,
   DashboardWidget,
   DashboardWidgetQuery,
+  LogSeverity,
   MetricAggregation,
 } from "jive-resource-provider-observability";
 import { PAGE_FIELDS, decoded, nextCursorOf, succeeded, unexpected } from "./answers";
@@ -27,11 +28,22 @@ const MAX_LIST_PAGES = 20;
 const MAX_ATTR_FILTERS = 10;
 const WHERE_KEY_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const AGGREGATIONS: ReadonlyArray<MetricAggregation> = ["avg", "sum", "min", "max", "count", "p95", "p99"];
+const LOG_SEVERITIES: ReadonlyArray<LogSeverity> = ["debug", "info", "warn", "error", "fatal"];
 const METRIC_TYPES: ReadonlyArray<DashboardMetricType> = ["sum", "gauge", "histogram", "exponential_histogram"];
 const SPACE_AGGREGATIONS: ReadonlyArray<DashboardSpaceAggregation> = ["sum", "avg", "min", "max", "count"];
 const RESULT_SHAPES: ReadonlyArray<DashboardQueryResultShape> = ["timeseries", "breakdown", "list"];
 const BREAKDOWN_PANELS: ReadonlyArray<DashboardPanelType> = ["pie", "hbar", "heatmap"];
 const CHART_ID_PANELS: ReadonlyArray<DashboardPanelType> = ["line", "bar", "area", "pie", "histogram", "heatmap", "hbar"];
+const BODY_CONTAINS_CLAUSE = /^body\s+contains\s+([\s\S]+)$/i;
+const SEVERITY_CLAUSE = /^severity\s*=\s*([\s\S]+)$/i;
+const ATTRIBUTE_CLAUSE = /^attr\.([A-Za-z0-9_.-]+)\s*=\s*([\s\S]+)$/;
+const FORBIDDEN_FILTER_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
+export interface ParsedWhereClause {
+  readonly maybeSearch: Option.Option<string>;
+  readonly maybeSeverity: Option.Option<LogSeverity>;
+  readonly filter: Record<string, string>;
+}
 
 const encodeNullableDescription = Schema.encodeSync(Schema.Struct({ description: Schema.OptionFromNullOr(Schema.String) }));
 const encodeNullableRefresh = Schema.encodeSync(Schema.Struct({ refreshIntervalSeconds: Schema.OptionFromNullOr(Schema.Number) }));
@@ -134,6 +146,134 @@ function buildAttributeClauses(maybeFilter: Option.Option<Readonly<Record<string
     clauses.push(`attr.${key} = ${quoted.success}`);
   }
   return Result.succeed(clauses);
+}
+
+function splitAndClauses(whereClause: string): Array<string> {
+  const clauses: Array<string> = [];
+  let quote: "none" | '"' | "'" = "none";
+  let start = 0;
+  let index = 0;
+
+  while (index < whereClause.length) {
+    const ch = whereClause.charAt(index);
+    if (quote !== "none") {
+      if (ch === "\\" && index + 1 < whereClause.length) {
+        const next = whereClause.charAt(index + 1);
+        if (next === quote || next === "\\") {
+          index += 2;
+          continue;
+        }
+      }
+      if (ch === quote) {
+        quote = "none";
+      }
+      index += 1;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      index += 1;
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      let wsEnd = index + 1;
+      while (wsEnd < whereClause.length && /\s/.test(whereClause.charAt(wsEnd))) {
+        wsEnd += 1;
+      }
+      const afterAnd = wsEnd + 3;
+      const isAndWord = afterAnd < whereClause.length && whereClause.slice(wsEnd, afterAnd).toUpperCase() === "AND";
+      if (isAndWord && /\s/.test(whereClause.charAt(afterAnd))) {
+        const part = whereClause.slice(start, index).trim();
+        if (part !== "") clauses.push(part);
+        let nextStart = afterAnd + 1;
+        while (nextStart < whereClause.length && /\s/.test(whereClause.charAt(nextStart))) {
+          nextStart += 1;
+        }
+        start = nextStart;
+        index = nextStart;
+        continue;
+      }
+      index = wsEnd;
+      continue;
+    }
+
+    index += 1;
+  }
+
+  const tail = whereClause.slice(start).trim();
+  if (tail !== "") clauses.push(tail);
+  return clauses;
+}
+
+function parseClauseValue(raw: string): Option.Option<string> {
+  const trimmed = raw.trim();
+  if (trimmed === "") return Option.none();
+  const first = trimmed.charAt(0);
+  if (first === '"' || first === "'") {
+    let result = "";
+    for (let index = 1; index < trimmed.length; index += 1) {
+      const ch = trimmed.charAt(index);
+      if (ch === "\\" && index + 1 < trimmed.length) {
+        const next = trimmed.charAt(index + 1);
+        if (next === first || next === "\\") {
+          result += next;
+          index += 1;
+          continue;
+        }
+      }
+      if (ch === first) {
+        return index === trimmed.length - 1 ? Option.some(result) : Option.none();
+      }
+      result += ch;
+    }
+    return Option.none();
+  }
+  return /^[^\s"']+$/.test(trimmed) ? Option.some(trimmed) : Option.none();
+}
+
+const captureGroup = (pattern: RegExp, clause: string, groupIndex: number): Option.Option<string> =>
+  Option.flatMap(Option.fromNullOr(pattern.exec(clause)), (match) => Option.flatMap(Arr.get(match, groupIndex), Option.fromUndefinedOr));
+
+const parseLogSeverity = (value: string): Option.Option<LogSeverity> => {
+  const normalized = value.trim().toLowerCase();
+  return Arr.findFirst(LOG_SEVERITIES, (severity) => severity === normalized);
+};
+
+/**
+ * Quote-aware inverse of `quoteWhereClauseValue` and `buildAttributeClauses` for Maple dashboard `where_clause` strings.
+ * Strips namespace clauses (`service.name`, `resource.service.namespace`) and ignores unrecognized or malformed fragments.
+ */
+export function parseWhereClause(whereClause: string): ParsedWhereClause {
+  let maybeSearch = Option.none<string>();
+  let maybeSeverity = Option.none<LogSeverity>();
+  const filter: Record<string, string> = {};
+
+  for (const clause of splitAndClauses(whereClause)) {
+    const maybeBodyValue = Option.flatMap(captureGroup(BODY_CONTAINS_CLAUSE, clause, 1), parseClauseValue);
+    if (Option.isSome(maybeBodyValue)) {
+      maybeSearch = maybeBodyValue;
+      continue;
+    }
+
+    const maybeSeverityValue = Option.flatMap(Option.flatMap(captureGroup(SEVERITY_CLAUSE, clause, 1), parseClauseValue), parseLogSeverity);
+    if (Option.isSome(maybeSeverityValue)) {
+      maybeSeverity = maybeSeverityValue;
+      continue;
+    }
+
+    const maybeAttrMatch = Option.fromNullOr(ATTRIBUTE_CLAUSE.exec(clause));
+    if (Option.isSome(maybeAttrMatch)) {
+      const maybeKey = Option.flatMap(Arr.get(maybeAttrMatch.value, 1), Option.fromUndefinedOr);
+      const maybeValue = Option.flatMap(Option.flatMap(Arr.get(maybeAttrMatch.value, 2), Option.fromUndefinedOr), parseClauseValue);
+      if (Option.isSome(maybeKey) && Option.isSome(maybeValue) && !FORBIDDEN_FILTER_KEYS.has(maybeKey.value)) {
+        filter[maybeKey.value] = maybeValue.value;
+      }
+    }
+  }
+
+  return { maybeSearch, maybeSeverity, filter };
 }
 
 /** Converts a provider `DashboardTimeRange` to Maple's v2 `time_range` wire shape. */
@@ -420,6 +560,8 @@ function decodeWidgetQuery(widget: typeof V2WidgetSchema.Type): DashboardWidgetQ
       const draft = maybeFirst.value;
       const source = Option.getOrElse(textField(draft, "data_source"), () => "");
       const maybeGroupBy = stringArrayField(draft, "group_by");
+      const parsedWhere = parseWhereClause(Option.getOrElse(textField(draft, "where_clause"), () => ""));
+      const filterField = Object.keys(parsedWhere.filter).length > 0 ? { filter: parsedWhere.filter } : {};
       if (source === "metrics") {
         const aggregation = Option.getOrElse(
           Option.flatMap(textField(draft, "aggregation"), (text) => Arr.findFirst(AGGREGATIONS, (agg) => agg === text)),
@@ -433,6 +575,7 @@ function decodeWidgetQuery(widget: typeof V2WidgetSchema.Type): DashboardWidgetQ
           aggregation,
           ...Option.match(maybeMetricType, { onNone: () => ({}), onSome: (metricType) => ({ metricType }) }),
           ...Option.match(maybeSpaceAggregation, { onNone: () => ({}), onSome: (spaceAggregation) => ({ spaceAggregation }) }),
+          ...filterField,
           ...Option.match(maybeGroupBy, { onNone: () => ({}), onSome: (groupBy) => ({ groupBy }) }),
           ...Option.match(textField(draft, "legend"), { onNone: () => ({}), onSome: (legend) => ({ legend }) }),
           ...Option.match(maybeResultShape, { onNone: () => ({}), onSome: (resultShape) => ({ resultShape }) }),
@@ -441,7 +584,9 @@ function decodeWidgetQuery(widget: typeof V2WidgetSchema.Type): DashboardWidgetQ
       if (source === "logs") {
         return {
           kind: "log",
-          search: "",
+          search: Option.getOrElse(parsedWhere.maybeSearch, () => ""),
+          ...Option.match(parsedWhere.maybeSeverity, { onNone: () => ({}), onSome: (severity) => ({ severity }) }),
+          ...filterField,
           ...Option.match(maybeGroupBy, { onNone: () => ({}), onSome: (groupBy) => ({ groupBy }) }),
           ...Option.match(maybeResultShape, { onNone: () => ({}), onSome: (resultShape) => ({ resultShape }) }),
         };
