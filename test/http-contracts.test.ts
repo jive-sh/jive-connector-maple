@@ -310,3 +310,68 @@ describe("HTTP error contracts and subset resource-type gating", () => {
     expect(Option.getOrThrow(Arr.head(accounts)).resources).toEqual([{ resourceType: "monitor" }]);
   });
 });
+
+describe("metric batch name validation wire contract", () => {
+  test("rejects a mixed batch with a digit-first metric name after a valid item with zero outbound requests", async () => {
+    const sample = { timestamp: 1_700_000_000_000, value: 42, kind: "counter" };
+    const refused = await run("metrics:ingestBatch", {
+      connection,
+      organization: ORG,
+      id: "prod",
+      metrics: [
+        { name: "http.requests_total", samples: [sample] },
+        { name: "9bad", samples: [{ ...sample, value: 7 }] },
+      ],
+    });
+    expect(refused).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining('Invalid metric name "9bad" for namespace "prod".'),
+    });
+    expect(maple.seen).toEqual([]);
+    expect(await query("connection:forOrganization", { organization: ORG })).toMatchObject([{ connection, status: { _tag: "Connected" } }]);
+  });
+
+  test("sends one OTLP request for a valid letter-first batch preserving names, sample count, and single namespace reach", async () => {
+    const narrow = connectedAs(
+      await run("connection:connect", {
+        organization: ORG,
+        reach: ["prod"],
+        blob: JSON.stringify({ deviceCode: "dev_code_direct", region: "us" }),
+        requested: [...ALL_RESOURCES],
+      }),
+    );
+    maple.seen = [];
+    const batch = [
+      { name: "http.server.request_duration-ms", unit: "ms", samples: [{ timestamp: 1_700_000_000_000, value: 25, kind: "histogram" }] },
+      {
+        name: "worker.queue_depth2",
+        samples: [
+          { timestamp: 1_700_000_001_000, value: 4, kind: "gauge" },
+          { timestamp: 1_700_000_002_000, value: 6, kind: "gauge" },
+        ],
+      },
+    ];
+    expect(await run("metrics:ingestBatch", { connection: narrow, organization: ORG, id: "staging", metrics: batch })).toMatchObject({ status: "refused" });
+    expect(maple.seen).toEqual([]);
+
+    expect(await run("metrics:ingestBatch", { connection: narrow, organization: ORG, id: "prod", metrics: batch })).toEqual({ status: "accepted", count: 3 });
+    expect(maple.sent("POST", "/v1/metrics")).toHaveLength(1);
+    const body = Schema.decodeUnknownSync(
+      Schema.Struct({
+        resourceMetrics: Schema.Array(
+          Schema.Struct({
+            scopeMetrics: Schema.Array(
+              Schema.Struct({
+                metrics: Schema.Array(Schema.Struct({ name: Schema.String })),
+              }),
+            ),
+          }),
+        ),
+      }),
+    )(Option.getOrThrow(Arr.head(maple.bodies("POST", "/v1/metrics"))));
+    expect(body.resourceMetrics.flatMap(({ scopeMetrics }) => scopeMetrics.flatMap(({ metrics }) => metrics.map(({ name }) => name)))).toEqual([
+      "http.server.request_duration-ms",
+      "worker.queue_depth2",
+    ]);
+  });
+});
