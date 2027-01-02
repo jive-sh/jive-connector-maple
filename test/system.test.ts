@@ -306,9 +306,9 @@ test.each([
 ])("preserve HTTP $status when the error body stalls after the headers", async ({ status, failed }) => {
   const { promise: reading, resolve: read } = Promise.withResolvers<void>();
   const response = new Response("", { status, headers: { "retry-after": "17" } });
-  const body = spyOn(response, "text").mockImplementation(() => {
+  const body = spyOn(response, "arrayBuffer").mockImplementation(() => {
     read();
-    return new Promise<string>(() => {});
+    return new Promise<ArrayBuffer>(() => {});
   });
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => response, { preconnect: () => {} }));
   jest.useFakeTimers();
