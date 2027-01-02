@@ -67,10 +67,12 @@ test.each([
       });
     };
     const cleanup = () =>
-      maple.seen.filter(({ method }) => method === "DELETE").map(({ path, headers }) => ({ path, authorization: headers["authorization"] }));
+      maple.seen
+        .filter(({ method }) => method === "DELETE")
+        .map(({ path, headers }) => ({ path, authorization: Option.fromUndefinedOr(headers["authorization"]) }));
     const revoked = (id: string, key: string) => [
-      { path: `/v2/sources/${id}`, authorization: `Bearer ${key}` },
-      { path: "/api/auth/cli/session", authorization: `Bearer ${key}` },
+      { path: `/v2/sources/${id}`, authorization: Option.some(`Bearer ${key}`) },
+      { path: "/api/auth/cli/session", authorization: Option.some(`Bearer ${key}`) },
     ];
 
     const report = await Effect.runPromise(
@@ -126,9 +128,9 @@ test.each([
                 expect(failures).toEqual([403, 429, 503, 401]);
                 const reads = maple.sent("POST", breakdown);
                 expect(reads).toHaveLength(2 + failures.length);
-                for (const read of reads) expect(read.headers["authorization"]).toBe(`Bearer ${API_KEY}`);
+                for (const read of reads) expect(Option.fromUndefinedOr(read.headers["authorization"])).toEqual(Option.some(`Bearer ${API_KEY}`));
                 const previous = Option.getOrThrow(Arr.head(await storedRows()));
-                expect(previous.signInExpired).toBe(true);
+                expect(Option.fromUndefinedOr(previous.signInExpired)).toEqual(Option.some(true));
                 maple.polls = [{ kind: "complete", token: replacementKey }];
                 const connection = await connect(replacementCode);
                 expect(connection).toBe(previous._id);
@@ -137,7 +139,7 @@ test.each([
                 expect(cleanup()).toEqual(revoked("src_1", API_KEY));
                 expect(await list({ connection, organization })).toEqual(listed);
                 const read = Option.getOrThrow(Arr.last(maple.sent("POST", breakdown)));
-                expect(read.headers["authorization"]).toBe(`Bearer ${replacementKey}`);
+                expect(Option.fromUndefinedOr(read.headers["authorization"])).toEqual(Option.some(`Bearer ${replacementKey}`));
                 return connection;
               },
             }),
