@@ -14,13 +14,26 @@ interface MapleList<A> {
   readonly doing: string;
 }
 
+interface CatalogWindow {
+  readonly start_time: string;
+  readonly end_time: string;
+  readonly service_name: string;
+}
+
+type ListMode =
+  | { readonly mode: "all" | "firstOrMissing" }
+  | { readonly mode: "activeSilences"; readonly filters: { readonly status: "active" } }
+  | { readonly mode: "catalog"; readonly filters: CatalogWindow }
+  | { readonly mode: "exact"; readonly filters: CatalogWindow & { readonly search: string } };
+
 interface ListRequest<A, B> extends MapleList<A> {
   readonly select: (data: ReadonlyArray<A>) => ReadonlyArray<B>;
-  readonly mode: "all" | "firstOrMissing";
 }
 
 /** Keep only the requested rows as we go. A partial list cannot establish absence or uniqueness. */
-export function* readList<A, B>({ token, path, schema, doing, select, mode }: ListRequest<A, B>): Effect.fn.Return<Array<B>, MapleFailure, MapleHttp> {
+export function* readList<A, B>(request: ListRequest<A, B> & ListMode): Effect.fn.Return<Array<B>, MapleFailure, MapleHttp> {
+  const { token, path, schema, doing, select, mode } = request;
+  const filters = "filters" in request ? request.filters : {};
   const http = yield* MapleHttp;
   const firstOrMissing = mode === "firstOrMissing";
   const incomplete = (reason: string) => mapleFailed(`Could not finish ${doing} because Maple ${reason}. Retry the request.`);
@@ -29,6 +42,7 @@ export function* readList<A, B>({ token, path, schema, doing, select, mode }: Li
   let maybeCursor = Option.none<string>();
   for (let page = 1; page <= MAX_LIST_PAGES; page += 1) {
     const query = {
+      ...filters,
       limit: firstOrMissing ? "1" : String(LIST_LIMIT),
       ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
     };
@@ -37,6 +51,7 @@ export function* readList<A, B>({ token, path, schema, doing, select, mode }: Li
     if (!succeeded(answer)) return yield* unexpected({ answer, doing });
     const body = yield* decoded({ schema, answer, doing });
     for (const item of select(body.data)) results.push(item);
+    if (mode === "exact" && results.length > 0) return results;
 
     // Maple's stop signal is has_more, even if a cursor remains. https://maple.dev/docs/reference/api/#pagination
     if (Option.contains(body.has_more, false)) return results;
