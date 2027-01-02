@@ -14,7 +14,7 @@ import { PAGE_FIELDS, decoded, errorDetailOf, succeeded, unexpected } from "./an
 import { partOf, type AnswerOf, type CallOf } from "./call";
 import { mapleFailed, type MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
-import { LIST_LIMIT, readList, resolveFromList } from "./pagination";
+import { readList, resolveFromList } from "./pagination";
 import { decodeMaplePublicId } from "./publicId";
 
 const MAX_TAG_LENGTH = 32;
@@ -219,6 +219,8 @@ const V2AlertRuleSchema = Schema.Struct({
   enabled: Schema.Boolean,
   severity: Schema.String,
   tags: Schema.Array(Schema.String),
+  service_names: Schema.OptionFromOptionalKey(Schema.Array(Schema.String)),
+  environments: Schema.OptionFromOptionalKey(Schema.Array(Schema.String)),
   signal_type: Schema.String,
   comparator: Schema.String,
   threshold: Schema.Number,
@@ -259,12 +261,20 @@ const V2AlertSilenceSchema = Schema.Struct({
   matchers: Schema.Struct({
     rule_ids: Schema.OptionFromOptionalKey(Schema.Array(Schema.String)),
     tags: Schema.OptionFromOptionalKey(Schema.Array(Schema.String)),
+    services: Schema.OptionFromOptionalKey(Schema.Array(Schema.String)),
+    environments: Schema.OptionFromOptionalKey(Schema.Array(Schema.String)),
   }),
 });
 const V2AlertSilenceJson = Schema.fromJsonString(V2AlertSilenceSchema);
+const ListedSilence = Schema.Struct({
+  ...V2AlertSilenceSchema.fields,
+  maintenance_window_id: Schema.OptionFromNullOr(Schema.String),
+});
+type ListedSilence = typeof ListedSilence.Type;
 const V2AlertSilenceListJson = Schema.fromJsonString(
   Schema.Struct({
-    data: Schema.Array(V2AlertSilenceSchema),
+    data: Schema.Array(ListedSilence),
+    ...PAGE_FIELDS,
   }),
 );
 
@@ -752,14 +762,45 @@ function stateOf({
 
 const encodeLastTriggeredAt = Schema.encodeSync(Schema.Struct({ lastTriggeredAt: Schema.OptionFromNullOr(Schema.Number) }));
 
+function* activeSilences({ token, doing }: MapleTask): Effect.fn.Return<Array<ListedSilence>, MapleFailure, MapleHttp> {
+  return yield* readList({
+    token,
+    path: ["alerts", "silences"],
+    schema: V2AlertSilenceListJson,
+    doing,
+    mode: "activeSilences",
+    filters: { status: "active" },
+    select: (data) => data.filter((silence) => silence.status === "active"),
+  });
+}
+
+const values = (maybeValues: Option.Option<ReadonlyArray<string>>): ReadonlyArray<string> => Option.getOrElse(maybeValues, () => []);
+
+const coversScope = (filter: ReadonlyArray<string>, scope: ReadonlyArray<string>): boolean =>
+  filter.length === 0 || (scope.length > 0 && scope.every((value) => filter.includes(value)));
+
+// Status describes the whole rule. An incident group can be silenced independently.
+function coversRule({ matchers }: ListedSilence, rule: V2AlertRule): boolean {
+  const ids = values(matchers.rule_ids);
+  const tags = values(matchers.tags);
+  const services = values(matchers.services);
+  const environments = values(matchers.environments);
+  return (
+    ids.length + tags.length + services.length + environments.length > 0 &&
+    (ids.length === 0 || ids.includes(rule.id)) &&
+    (tags.length === 0 || tags.some((tag) => rule.tags.includes(tag))) &&
+    coversScope(services, values(rule.service_names)) &&
+    coversScope(environments, values(rule.environments))
+  );
+}
+
 /** Composes live monitor status from Maple's rule, latest incident, active silences, and latest check. */
 export function* status({ token, id, parts, reach }: CallOf<"monitor", "status">): Effect.fn.Return<AnswerOf<"monitor", "status">, MapleFailure, MapleHttp> {
   const maybeFound = yield* fetchRule({ token, id, parts, reach });
   if (Option.isNone(maybeFound)) return yield* monitorNotFound(id);
-  const { namespace, monitor, rule } = maybeFound.value;
+  const { monitor, rule } = maybeFound.value;
 
   const http = yield* MapleHttp;
-  const tag = namespaceTag(namespace);
 
   // Latest incident for this rule
   const incidentsAnswer = yield* http.read({
@@ -777,22 +818,9 @@ export function* status({ token, id, parts, reach }: CallOf<"monitor", "status">
   });
   const maybeIncident = Arr.head(incidents.data);
 
-  // Active silences covering this rule
-  const silencesAnswer = yield* http.read({
-    apiKey: token.apiKey,
-    path: ["alerts", "silences"],
-    query: { status: "active", limit: String(LIST_LIMIT) },
-  });
-  if (!succeeded(silencesAnswer)) {
-    return yield* unexpected({ answer: silencesAnswer, doing: `reading active silences for Maple monitor "${monitor}"` });
-  }
-  const silences = yield* decoded({
-    schema: V2AlertSilenceListJson,
-    answer: silencesAnswer,
-    doing: `reading active silences for Maple monitor "${monitor}"`,
-  });
-  const ends = silences.data
-    .filter(({ matchers }) => Option.exists(matchers.rule_ids, (ids) => ids.includes(monitor)) || Option.exists(matchers.tags, (tags) => tags.includes(tag)))
+  const silences = yield* activeSilences({ token, doing: `reading active silences for Maple monitor "${monitor}"` });
+  const ends = silences
+    .filter((silence) => coversRule(silence, rule))
     .map((silence) => Date.parse(silence.ends_at))
     .filter(Number.isFinite);
   const maybeMutedUntil = ends.length === 0 ? Option.none<number>() : Option.some(Math.max(...ends));
@@ -890,7 +918,7 @@ export function* mute({
   };
 }
 
-/** Ends a specific silence or every active silence targeting this alert rule. */
+/** End an explicit silence or discover direct, single-rule mutes before changing any of them. */
 export function* unmute(asked: CallOf<"monitor", "unmute">): Effect.fn.Return<{ readonly status: "unmuted" }, MapleFailure, MapleHttp> {
   const { token, id, parts, reach } = asked;
   const maybeExisting = yield* fetchRule({ token, id, parts, reach });
@@ -913,29 +941,40 @@ export function* unmute(asked: CallOf<"monitor", "unmute">): Effect.fn.Return<{ 
     return { status: "unmuted" };
   }
 
-  const silencesAnswer = yield* http.read({
-    apiKey: token.apiKey,
-    path: ["alerts", "silences"],
-    query: { status: "active", limit: String(LIST_LIMIT) },
-  });
-  if (!succeeded(silencesAnswer)) {
-    return yield* unexpected({ answer: silencesAnswer, doing: `listing active silences for Maple monitor "${monitor}"` });
+  // Ending a silence changes the offsets of subsequent active pages.
+  const silences = yield* activeSilences({ token, doing: `listing active silences for Maple monitor "${monitor}"` });
+  const targets = new Set<string>();
+  const indirect = new Set<string>();
+  for (const silence of silences) {
+    const { matchers } = silence;
+    const ids = values(matchers.rule_ids);
+    if (!ids.includes(monitor)) {
+      indirect.add(silence.id);
+      continue;
+    }
+    if (
+      ids.length !== 1 ||
+      values(matchers.tags).length > 0 ||
+      values(matchers.services).length > 0 ||
+      values(matchers.environments).length > 0 ||
+      Option.isSome(silence.maintenance_window_id)
+    ) {
+      return yield* mapleFailed("Maple returned a shared, conditional or maintenance silence. Review it in Maple before unmuting this monitor.");
+    }
+    targets.add(silence.id);
   }
-  const silences = yield* decoded({
-    schema: V2AlertSilenceListJson,
-    answer: silencesAnswer,
-    doing: `listing active silences for Maple monitor "${monitor}"`,
-  });
-  for (const silence of silences.data) {
-    if (!Option.exists(silence.matchers.rule_ids, (ids) => ids.includes(monitor))) continue;
+  for (const target of targets) {
+    if (indirect.has(target)) return yield* mapleFailed("Maple returned inconsistent silence targets. Retry the request.");
+  }
+  for (const silenceId of targets) {
     const endAnswer = yield* http.send({
       apiKey: token.apiKey,
       method: "POST",
-      path: ["alerts", "silences", silence.id, "end"],
+      path: ["alerts", "silences", silenceId, "end"],
       maybeBody: Option.none(),
     });
     if (!succeeded(endAnswer)) {
-      return yield* unexpected({ answer: endAnswer, doing: `ending Maple silence "${silence.id}"` });
+      return yield* unexpected({ answer: endAnswer, doing: `ending Maple silence "${silenceId}"` });
     }
   }
   return { status: "unmuted" };

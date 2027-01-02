@@ -1,15 +1,14 @@
 import { Array as Arr, Clock, Effect, Option, Result, Schema } from "effect";
 import type { MetricBatchItem, MetricKind, MetricResource, MetricSample } from "jive-resource-provider-observability";
-import { PAGE_FIELDS, decoded, nextCursorOf, succeeded, unexpected } from "./answers";
+import { PAGE_FIELDS, decoded, succeeded, unexpected } from "./answers";
 import { partOf, sourceSecretOf, type AnswerOf, type CallOf } from "./call";
 import { mapleFailed, type MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
 import { buildOtlpMetricsPayload, checkOtlpPartialSuccess } from "./otlp";
+import { readList } from "./pagination";
 import { buildPromqlQuery, parsePrometheusMatrix } from "./promql";
 
 const CATALOG_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
-const CATALOG_LIMIT = 100;
-const MAX_CATALOG_PAGES = 20;
 
 const V2MetricEntry = Schema.Struct({
   name: Schema.String,
@@ -25,6 +24,11 @@ const V2MetricListResponse = Schema.fromJsonString(
     ...PAGE_FIELDS,
   }),
 );
+const catalog = { path: ["metrics"], schema: V2MetricListResponse };
+
+function inService(entry: typeof V2MetricEntry.Type, namespace: string): boolean {
+  return Option.isNone(entry.service_name) || entry.service_name.value === namespace;
+}
 
 const V2MetricTimeseriesResponse = Schema.fromJsonString(
   Schema.Struct({
@@ -82,31 +86,28 @@ export function* list({
   readonly token: MapleToken;
   readonly parent: { readonly namespace: string };
 }): Effect.fn.Return<Array<MetricResource>, MapleFailure, MapleHttp> {
-  const http = yield* MapleHttp;
   const now = yield* Clock.currentTimeMillis;
-  const startTime = new Date(now - CATALOG_WINDOW_MS).toISOString();
-  const endTime = new Date(now).toISOString();
-
-  const seen = new Map<string, MetricResource>();
-  let maybeCursor = Option.none<string>();
-  for (let page = 0; page < MAX_CATALOG_PAGES; page += 1) {
-    const query = {
-      start_time: startTime,
-      end_time: endTime,
+  const seen = new Set<string>();
+  return yield* readList({
+    ...catalog,
+    token,
+    mode: "catalog",
+    doing: "listing Maple metrics",
+    filters: {
+      start_time: new Date(now - CATALOG_WINDOW_MS).toISOString(),
+      end_time: new Date(now).toISOString(),
       service_name: namespace,
-      limit: String(CATALOG_LIMIT),
-      ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
-    };
-    const answer = yield* http.read({ apiKey: token.apiKey, path: ["metrics"], query });
-    if (!succeeded(answer)) return yield* unexpected({ answer, doing: "listing Maple metrics" });
-    const body = yield* decoded({ schema: V2MetricListResponse, answer, doing: "listing Maple metrics" });
-    for (const entry of body.data) {
-      if (!seen.has(entry.name)) seen.set(entry.name, toMetricResource(namespace, entry));
-    }
-    maybeCursor = nextCursorOf(body);
-    if (Option.isNone(maybeCursor)) break;
-  }
-  return [...seen.values()];
+    },
+    select: (data) => {
+      const resources: Array<MetricResource> = [];
+      for (const entry of data) {
+        if (!inService(entry, namespace) || seen.has(entry.name)) continue;
+        seen.add(entry.name);
+        resources.push(toMetricResource(namespace, entry));
+      }
+      return resources;
+    },
+  });
 }
 
 function* findCatalogEntry({
@@ -122,25 +123,15 @@ function* findCatalogEntry({
   readonly startTime: string;
   readonly endTime: string;
 }): Effect.fn.Return<Option.Option<typeof V2MetricEntry.Type>, MapleFailure, MapleHttp> {
-  const http = yield* MapleHttp;
-  const answer = yield* http.read({
-    apiKey: token.apiKey,
-    path: ["metrics"],
-    query: {
-      start_time: startTime,
-      end_time: endTime,
-      service_name: namespace,
-      search: name,
-      limit: String(CATALOG_LIMIT),
-    },
-  });
-  if (!succeeded(answer)) return yield* unexpected({ answer, doing: `looking up Maple metric "${name}"` });
-  const body = yield* decoded({
-    schema: V2MetricListResponse,
-    answer,
+  const matches = yield* readList({
+    ...catalog,
+    token,
+    mode: "exact",
     doing: `looking up Maple metric "${name}"`,
+    filters: { start_time: startTime, end_time: endTime, service_name: namespace, search: name },
+    select: (data) => data.filter((entry) => entry.name === name && inService(entry, namespace)),
   });
-  return Arr.findFirst(body.data, (entry) => entry.name === name);
+  return Arr.head(matches);
 }
 
 /** Reads one metric's catalog entry in `namespace`, or returns `missing`. */

@@ -78,7 +78,3 @@ export const PAGE_FIELDS = {
   has_more: Schema.OptionFromOptionalKey(Schema.Boolean),
   next_cursor: Schema.OptionFromOptionalNullOr(Schema.String),
 };
-
-/** The cursor of the page after this one, or none for the last. */
-export const nextCursorOf = (page: Schema.Struct.Type<typeof PAGE_FIELDS>): Option.Option<string> =>
-  Option.filter(page.next_cursor, (cursor) => cursor !== "" && Option.contains(page.has_more, true));

@@ -694,7 +694,7 @@ describe("metrics", () => {
       "GET /v2/metrics",
       pages((cursor) =>
         cursor === "first"
-          ? { data: [entry("a"), entry("b")], has_more: true, next_cursor: "second" }
+          ? { data: [{ ...entry("c"), service_name: "staging", type: "sum" }, entry("a"), entry("b")], has_more: true, next_cursor: "second" }
           : { data: [{ ...entry("b"), type: "sum" }, entry("c")], has_more: false, next_cursor: "third" },
       ),
     );
@@ -709,11 +709,103 @@ describe("metrics", () => {
     { name: "no cursor", next: "{}", reads: 1 },
     { name: "a cursor of null", next: '{"next_cursor":null}', reads: 1 },
     { name: "an empty cursor", next: '{"next_cursor":""}', reads: 1 },
-    { name: "a cursor every time", next: '{"next_cursor":"more"}', reads: 20 },
-  ])("are read from $reads page(s) when Maple says there are more with $name", async ({ next, reads }) => {
-    maple.answers.set("GET /v2/metrics", answering({ data: [], has_more: true, ...wire(next) }));
-    expect(await list()).toEqual({ status: "listed", resources: [] });
+    { name: "a blank cursor", next: '{"next_cursor":"   "}', reads: 1 },
+    { name: "a repeated cursor", next: '{"next_cursor":"more"}', reads: 2 },
+  ])("refuse partial lists when Maple indicates more results with $name", async ({ next, reads }) => {
+    maple.answers.set("GET /v2/metrics", answering({ data: [{ name: "cpu", type: "gauge" }], has_more: true, ...wire(next) }));
+    expect(await list()).toMatchObject({ status: "refused" });
     expect(maple.seen).toHaveLength(reads);
+  });
+
+  const get = () => call("metrics:get", { id: "prod/http.requests" });
+
+  test("keep the same catalog window and service through a final twentieth page and refuse a partial list", async () => {
+    for (const total of [20, 21]) {
+      maple.seen = [];
+      maple.answers.set(
+        "GET /v2/metrics",
+        pages((cursor) => {
+          const page = cursor === "first" ? 1 : Number(cursor);
+          const data = page === 20 ? [{ name: "cpu", type: "gauge", service_name: "prod" }] : [];
+          return { data, has_more: page < total, next_cursor: String(page + 1) };
+        }),
+      );
+      const result = await list();
+      const initial = first(maple.seen).query;
+      expect(spanIn(initial)).toEqual({ span: 30 * DAY, rest: { service_name: "prod", limit: "100" } });
+      expect(maple.seen).toHaveLength(20);
+      expect(last(maple.seen).query).toEqual({ ...initial, cursor: "20" });
+      if (total === 20) {
+        expect(result).toEqual({ status: "listed", resources: [resource("cpu", "gauge", "null")] });
+      } else {
+        expect(result).toEqual({ status: "refused", reason: expect.stringContaining("exceeds 20 pages") });
+      }
+    }
+  });
+
+  test("find an exact name on a later page and use its histogram type for both query paths", async () => {
+    const next = "a+b/=";
+    const match = { name: "http.requests", type: "histogram", service_name: "prod", unit: "ms" };
+    const other = [{ ...match, name: "http.requests.slow" }, { ...match, service_name: "staging", type: "gauge" }];
+    maple.answers.set(
+      "GET /v2/metrics",
+      pages((cursor) => {
+        if (cursor === "first") return { data: other, has_more: true, next_cursor: next };
+        return { data: [match], has_more: true, next_cursor: "unused" };
+      }),
+    );
+    expect(await get()).toEqual({ status: "found", resource: resource("http.requests", "histogram", '"ms"') });
+    const initial = first(maple.seen).query;
+    expect(spanIn(initial)).toEqual({ span: 30 * DAY, rest: { service_name: "prod", search: "http.requests", limit: "100" } });
+    expect(maple.seen.map(({ query: asked }) => asked)).toEqual([initial, { ...initial, cursor: next }]);
+
+    maple.seen = [];
+    expect(await ask()).toEqual({ status: "queried", series: [] });
+    expect(await ask({ filter: { job: "build" }, stepSeconds: 60 })).toEqual({ status: "queried", series: [] });
+    const search = {
+      start_time: new Date(from).toISOString(),
+      end_time: new Date(to).toISOString(),
+      service_name: "prod",
+      search: "http.requests",
+      limit: "100",
+    };
+    const second = { ...search, cursor: next };
+    expect(maple.sent("GET", "/v2/metrics").map(({ query: asked }) => asked)).toEqual([search, second, search, second]);
+    expect(maple.bodies("POST", "/v2/metrics/timeseries")).toMatchObject([{ filters: { metric_type: "histogram" } }]);
+    expect(maple.bodies("POST", "/v2/metrics/prometheus/api/v1/query_range")).toMatchObject([
+      { query: 'sum(sum_over_time(http_requests_sum{service_name="prod", job="build"}[60s]))' },
+    ]);
+  });
+
+  test("report absence and use the gauge fallback only after the final search page", async () => {
+    maple.answers.set(
+      "GET /v2/metrics",
+      pages((cursor) => ({ data: [{ name: "http.requests.slow", type: "histogram" }], has_more: cursor === "first", next_cursor: "last" })),
+    );
+    expect(await get()).toEqual({ status: "missing" });
+    expect(await ask()).toEqual({ status: "queried", series: [] });
+    expect(await ask({ filter: { job: "build" }, stepSeconds: 60 })).toEqual({ status: "queried", series: [] });
+    expect(maple.sent("GET", "/v2/metrics")).toHaveLength(6);
+    expect(maple.bodies("POST", "/v2/metrics/timeseries")).toMatchObject([{ filters: { metric_type: "gauge" } }]);
+    expect(maple.bodies("POST", "/v2/metrics/prometheus/api/v1/query_range")).toMatchObject([
+      { query: 'sum(sum_over_time(http_requests{service_name="prod", job="build"}[60s]))' },
+    ]);
+  });
+
+  test.each([
+    { name: "an omitted end signal", answer: answering({ data: [] }), reads: 1 },
+    { name: "no continuation", answer: answering({ data: [], has_more: true }), reads: 1 },
+    { name: "a missing catalog endpoint", answer: answering({}, 404), reads: 1 },
+    { name: "a cycle", answer: pages((cursor) => ({ data: [], has_more: true, next_cursor: cursor === "a" ? "b" : "a" })), reads: 3 },
+    { name: "a page beyond the limit", answer: () => Response.json({ data: [], has_more: true, next_cursor: String(maple.seen.length) }), reads: 20 },
+  ])("refuse lookup and issue no downstream queries after $name", async ({ answer, reads }) => {
+    maple.answers.set("GET /v2/metrics", answer);
+    for (const invoke of [get, () => ask(), () => ask({ filter: { job: "build" } })]) {
+      maple.seen = [];
+      expect(await invoke()).toMatchObject({ status: "refused" });
+      expect(maple.seen).toHaveLength(reads);
+      expect(maple.sent("GET", "/v2/metrics")).toHaveLength(reads);
+    }
   });
 
   test("are found by their whole name", async () => {
@@ -1604,6 +1696,166 @@ describe("monitors", () => {
     ])("only when Maple says its $name", async ({ path, said }) => {
       maple.answers.set(`GET ${path}`, answering({}, 500));
       expect(await stateOf()).toMatchObject({ status: "refused", reason: expect.stringContaining(`${said} Maple monitor "${rule}": Maple answered HTTP 500`) });
+    });
+  });
+
+  describe("scan active silences before reporting status or ending them in bulk", () => {
+    beforeEach(() => useMonitor());
+    const path = "/v2/alerts/silences";
+    const readStatus = () => call("monitors:status", { id });
+    const unmuteAll = () => call("monitors:unmute", { id });
+    const keepSilence = (name: string, target: string, hours: number) => {
+      const row = {
+        ...wire('{"maintenance_window_id":null}'),
+        id: name,
+        status: "active",
+        matchers: { rule_ids: [target] },
+        ends_at: new Date(until + hours * HOUR).toISOString(),
+      };
+      maple.silences.set(name, row);
+      return row;
+    };
+    const expectIncomplete = async (reads: number) => {
+      for (const invoke of [readStatus, unmuteAll]) {
+        maple.seen = [];
+        expect(await invoke()).toMatchObject({ status: "refused" });
+        expect(maple.sent("GET", path)).toHaveLength(reads);
+        expect(maple.seen.every(({ method }) => method === "GET")).toBe(true);
+      }
+    };
+
+    test("keep the active filter and opaque cursors through the last page before ending only this rule's silences", async () => {
+      const other = keepSilence("sil_other", "alrt_other", 4);
+      const longest = keepSilence("sil_long", rule, 3);
+      const last = keepSilence("sil_last", rule, 2);
+      const opaque = "a+b/= &%";
+      maple.answers.set(
+        `GET ${path}`,
+        pages((cursor) => {
+          if (cursor === "first") return { data: [other], has_more: true, next_cursor: opaque };
+          if (cursor === opaque) return { data: [longest], has_more: true, next_cursor: "last" };
+          return { data: [longest, last], has_more: false, next_cursor: "unused" };
+        }),
+      );
+      const active = { status: "active", limit: "100" };
+      const queries = () => maple.sent("GET", path).map(({ query: asked }) => asked);
+      const expected = [active, { ...active, cursor: opaque }, { ...active, cursor: "last" }];
+      expect(await readStatus()).toMatchObject({ status: "found", mutedUntil: until + 3 * HOUR });
+      expect(queries()).toEqual(expected);
+      expect(maple.seen.every(({ method }) => method === "GET")).toBe(true);
+
+      maple.seen = [];
+      expect(await unmuteAll()).toEqual({ status: "unmuted" });
+      expect(queries()).toEqual(expected);
+      const requests = maple.seen.filter((request) => request.path.startsWith(path));
+      expect(requests.map(({ method }) => method)).toEqual(["GET", "GET", "GET", "POST", "POST"]);
+      const ended = requests.slice(3).map((request) => request.path);
+      expect(ended.sort()).toEqual([`${path}/sil_last/end`, `${path}/sil_long/end`]);
+    });
+
+    test("combine rule and tag selectors and require full coverage of both scopes", async () => {
+      const original = Option.getOrThrow(Option.fromUndefinedOr(maple.rules.get(rule)));
+      maple.rules.set(rule, { ...original, tags: ["ns:prod", "api"], service_names: ["a", "b"], environments: ["live"] });
+      const base = keepSilence("sil_scope", rule, 1);
+      const scope = { tags: ["api"], services: ["a", "b"], environments: ["live"] };
+      const whole = { ...base, matchers: scope };
+      const longer = { ...base, ends_at: new Date(until + 2 * HOUR).toISOString() };
+      const partial = [
+        { rule_ids: [rule], tags: ["ns:other"] },
+        { rule_ids: ["alrt_other"], tags: ["ns:prod"] },
+        { ...scope, services: ["a"] },
+        { ...scope, environments: ["staging"] },
+      ].map((matchers, index) => ({ ...longer, id: `sil_partial_${index}`, matchers }));
+      maple.answers.set(`GET ${path}`, answering({ data: [whole, ...partial], has_more: false }));
+      expect(await readStatus()).toMatchObject({ status: "found", mutedUntil: until + HOUR });
+      maple.answers.set(`GET ${path}`, answering({ data: partial, has_more: false }));
+      expect(await readStatus()).toMatchObject({ status: "found", ...NONE });
+    });
+
+    test("reject shared, conditional, inconsistent and maintenance targets before ending a direct match", async () => {
+      const direct = keepSilence("sil_first", rule, 1);
+      const later = keepSilence("sil_later", rule, 2);
+      for (const unsafe of [
+        { ...later, matchers: { rule_ids: [rule, "alrt_other"] } },
+        { ...later, matchers: { rule_ids: [rule], tags: ["ns:prod"] } },
+        { ...later, matchers: { rule_ids: [rule], services: ["api"] } },
+        { ...later, matchers: { rule_ids: [rule], environments: ["live"] } },
+        { ...later, maintenance_window_id: "mw_deploy" },
+        { ...direct, matchers: { rule_ids: ["alrt_other"] } },
+      ]) {
+        maple.seen = [];
+        maple.answers.set(
+          `GET ${path}`,
+          pages((cursor) => (cursor === "first" ? { data: [direct], has_more: true, next_cursor: "later" } : { data: [unsafe], has_more: false })),
+        );
+        expect(await unmuteAll()).toMatchObject({ status: "refused" });
+        expect(maple.sent("GET", path)).toHaveLength(2);
+        expect(maple.seen.every(({ method }) => method === "GET")).toBe(true);
+      }
+    });
+
+    test("refuse a list entry with missing maintenance information", async () => {
+      const row = { id: "sil_missing", status: "active", matchers: { rule_ids: [rule] }, ends_at: new Date(until).toISOString() };
+      maple.answers.set(`GET ${path}`, answering({ data: [row], has_more: false }));
+      await expectIncomplete(1);
+    });
+
+    test.each([
+      { name: "missing completion flag", fields: "{}" },
+      { name: "missing cursor", fields: '{"has_more":true}' },
+      { name: "null cursor", fields: '{"has_more":true,"next_cursor":null}' },
+      { name: "blank cursor", fields: '{"has_more":true,"next_cursor":"  "}' },
+      { name: "invalid cursor type", fields: '{"has_more":true,"next_cursor":7}' },
+      { name: "repeated cursor", fields: '{"has_more":true,"next_cursor":"again"}' },
+    ])("refuse a partial result after a matching page with a $name on the next page", async ({ fields }) => {
+      const match = keepSilence("sil_match", rule, 1);
+      maple.answers.set(
+        `GET ${path}`,
+        pages((cursor) => (cursor === "first" ? { data: [match], has_more: true, next_cursor: "again" } : { data: [], ...wire(fields) })),
+      );
+      await expectIncomplete(2);
+    });
+
+    test("refuse a cursor cycle even with a different cursor in between", async () => {
+      const match = keepSilence("sil_match", rule, 1);
+      maple.answers.set(
+        `GET ${path}`,
+        pages((cursor) => ({
+          data: cursor === "first" ? [match] : [],
+          has_more: true,
+          next_cursor: cursor === "a" ? "b" : "a",
+        })),
+      );
+      await expectIncomplete(3);
+    });
+
+    test("refuse a later read failure without ending a match from the first page", async () => {
+      const match = keepSilence("sil_match", rule, 1);
+      maple.answers.set(`GET ${path}`, ({ query: asked }) =>
+        "cursor" in asked ? Response.json({}, { status: 500 }) : Response.json({ data: [match], has_more: true, next_cursor: "later" }),
+      );
+      await expectIncomplete(2);
+    });
+
+    test.each([{ total: 20 }, { total: 21 }])("respect the twenty-page boundary for a list of $total pages", async ({ total }) => {
+      const match = keepSilence("sil_match", rule, 1);
+      maple.answers.set(
+        `GET ${path}`,
+        pages((cursor) => {
+          const page = cursor === "first" ? 1 : Number(cursor);
+          return { data: page === 20 ? [match] : [], has_more: page < total, next_cursor: String(page + 1) };
+        }),
+      );
+      if (total > 20) {
+        await expectIncomplete(20);
+        return;
+      }
+      expect(await readStatus()).toMatchObject({ status: "found", mutedUntil: until + HOUR });
+      expect(maple.sent("GET", path)).toHaveLength(20);
+      maple.seen = [];
+      expect(await unmuteAll()).toEqual({ status: "unmuted" });
+      expect(maple.sent("GET", path)).toHaveLength(20);
+      expect(maple.sent("POST", `${path}/sil_match/end`)).toHaveLength(1);
     });
   });
 

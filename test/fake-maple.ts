@@ -185,7 +185,11 @@ export class FakeMaple {
       case "GET /v2/alerts/incidents":
         return page(this.incidents.filter((incident) => Option.contains(Rec.get(query, "rule_id"), incident["rule_id"])));
       case "GET /v2/alerts/silences":
-        return page([...this.silences.values()].filter(({ status }) => Option.contains(Rec.get(query, "status"), status)));
+        return page(
+          [...this.silences.values()]
+            .filter(({ status }) => Option.contains(Rec.get(query, "status"), status))
+            .map((row) => ({ ...wire('{"maintenance_window_id":null}'), ...row })),
+        );
       case "POST /v2/alerts/silences":
         return this.keep(this.silences, { object: "alert_silence", ...bodyOf(request), status: "active", id: this.newId("sil") });
       case "GET /v2/dashboards":

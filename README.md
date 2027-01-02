@@ -7,7 +7,7 @@ A public Jive connector for [Maple](https://maple.dev), implementing `jive-resou
 `jive-connector-maple` exposes the `observability` provider's four resource types behind `jive-abstract-connector`'s ownership, reach, and credential-sealing gate:
 
 - **Metrics (`metrics` module / `observability.metric`):**
-  - `list`, `get` via Maple `/v2/metrics`
+  - `list` and `get` read the last 30 days of the [Maple metric catalog](https://maple.dev/docs/reference/api/#pagination) at `GET /v2/metrics`. A list keeps the first entry per name. Both `get` and `query` search for an exact name in the requested service. A query uses its own time range. If more pages are needed but the cursor is unusable or 20 pages have already been read, the connector returns `refused` before sending a time series or PromQL request.
   - `ingest`, `ingestBatch` via Maple OTLP/HTTP JSON (`POST /v1/metrics` authenticated with the connection's sealed managed source token; histogram samples populate unit-aware `explicitBounds` for `ms`, `s`, and default OTel bounds along with non-cumulative `bucketCounts`, `min`, and `max` so `histogram_quantile` works)
   - `query` via Maple `POST /v2/metrics/timeseries` (single-metric queries with optional single attribute grouping) and `POST /v2/metrics/prometheus/api/v1/query_range` (filtered or multi-key grouped queries scoped by `service_name`, aggregated over the step window with `*_over_time`, and using `_bucket`/`_count`/`_sum` for histograms; `service_name`/`service.name` filter keys are reserved for namespace scoping and `min`/`max` are unsupported on PromQL histogram queries)
   - `create`, `update`, `remove` return `refused` because metrics are created implicitly on ingest
@@ -31,6 +31,10 @@ A public Jive connector for [Maple](https://maple.dev), implementing `jive-resou
 ## Dashboard and monitor pagination
 
 The connector requests up to 100 items per page and reads at most 20 pages per list. Pages count toward that limit even when no items match the namespace. Under [Maple’s pagination rules](https://maple.dev/docs/reference/api/#pagination), `has_more: false` ends the list even if a cursor is present. When `has_more` is true, the connector sends `next_cursor` unchanged on the next request.
+
+Monitor status and bulk unmute read all active silence pages within this limit. Status reports the latest end time for a silence covering the whole rule. A silence that covers only some incident groups does not count as a whole-rule mute.
+
+Without a silence ID, unmute ends direct single-rule mutes once per ID. It refuses an incomplete scan or a matching rule ID with shared, conditional or maintenance selectors before sending any end request. Tag-only silences can still suppress notifications. If Maple rejects an end request, earlier requests may already have succeeded.
 
 The connector returns `refused` if Maple omits `has_more`, indicates another page without a new, nonblank cursor, or reports more results after page 20. Monitor creation requires a complete list of alert destinations. If the connector cannot finish that list or establish whether a first escalation chain exists when needed, it creates neither a destination nor a rule.
 
