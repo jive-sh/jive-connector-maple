@@ -11,13 +11,7 @@ import {
 } from "../src/core/maple";
 import { mapleIdentity } from "../src/identity";
 import { MAPLE_ORIGINS, MAPLE_REGIONS } from "../src/regions";
-import {
-  MAPLE_ALLOWED_HOSTS,
-  MAPLE_WORKER_MANIFEST,
-  MAX_WORKER_ALLOWED_HOSTS,
-  isAllowedMapleHost,
-  isPublicWorkerHostname,
-} from "../src/worker-manifest";
+import { MAPLE_ALLOWED_HOSTS, MAPLE_WORKER_MANIFEST, MAX_WORKER_ALLOWED_HOSTS, isAllowedMapleHost, isPublicWorkerHostname } from "../src/worker-manifest";
 
 const FORBIDDEN_MANIFEST_KEYS = ["bindings", "scriptName", "entrypoint", "readinessPath", "additionalModules"] as const;
 const IMPORT_SPECIFIER_PATTERN = /(?:from\s+|import\s*\(\s*|import\s+)["']([^"']+)["']/g;
@@ -36,14 +30,7 @@ const importSpecifiersOf = (source: string): ReadonlyArray<string> => {
 
 describe("MAPLE_WORKER_MANIFEST", () => {
   test("declares the locked Dynamic Worker manifest strictly from Maple's US and EU production regions", () => {
-    const expectedHosts = [
-      "api.maple.dev",
-      "app.maple.dev",
-      "ingest.maple.dev",
-      "api.eu.maple.dev",
-      "app.eu.maple.dev",
-      "ingest.eu.maple.dev",
-    ] as const;
+    const expectedHosts = ["api.maple.dev", "app.maple.dev", "ingest.maple.dev", "api.eu.maple.dev", "app.eu.maple.dev", "ingest.eu.maple.dev"] as const;
 
     expect(MAPLE_PRODUCTION_REGIONS).toEqual(["us", "eu"]);
     expect(allMapleProductionHosts()).toEqual(expectedHosts);
@@ -127,7 +114,7 @@ describe("MAPLE_WORKER_MANIFEST", () => {
 });
 
 describe("runtime-neutral module boundary", () => {
-  test("pure Worker manifest, core helpers, shared modules, and src/component/maple/** contain zero convex/*, _generated/*, or process.env references", async () => {
+  test("pure Worker manifest, core helpers, and src/component/maple/** contain zero convex/*, _generated/*, or process.env references", async () => {
     const mapleComponentDir = new URL("../src/component/maple/", import.meta.url);
     const mapleComponentModules: Array<string> = [];
     for await (const relative of new Bun.Glob("**/*.ts").scan(mapleComponentDir.pathname)) {
@@ -159,26 +146,27 @@ describe("runtime-neutral module boundary", () => {
 
 describe("pure Maple core helpers", () => {
   test("defaultMapleRegionFrom and maybeMapleRegionFrom resolve US/EU regions without reading process.env", () => {
-    expect(defaultMapleRegionFrom({})).toBe("us");
-    expect(defaultMapleRegionFrom({ MAPLE_REGION: "" })).toBe("us");
-    expect(defaultMapleRegionFrom({ MAPLE_REGION: "   " })).toBe("us");
-    expect(defaultMapleRegionFrom({ MAPLE_REGION: "US" })).toBe("us");
-    expect(defaultMapleRegionFrom({ MAPLE_REGION: " eu " })).toBe("eu");
-    expect(() => defaultMapleRegionFrom({ MAPLE_REGION: "ap" })).toThrow('MAPLE_REGION must be "us" or "eu", got "ap"');
+    expect(defaultMapleRegionFrom(Option.none())).toBe("us");
+    expect(defaultMapleRegionFrom(Option.some(""))).toBe("us");
+    expect(defaultMapleRegionFrom(Option.some("   "))).toBe("us");
+    expect(defaultMapleRegionFrom(Option.some("US"))).toBe("us");
+    expect(defaultMapleRegionFrom(Option.some(" eu "))).toBe("eu");
+    expect(() => defaultMapleRegionFrom(Option.some("ap"))).toThrow('MAPLE_REGION must be "us" or "eu", got "ap"');
 
-    expect(maybeMapleRegionFrom({})).toEqual(Option.some("us"));
-    expect(maybeMapleRegionFrom({ MAPLE_REGION: "eu" })).toEqual(Option.some("eu"));
-    expect(maybeMapleRegionFrom({ MAPLE_REGION: "ap" })).toEqual(Option.none());
+    expect(maybeMapleRegionFrom(Option.none())).toEqual(Option.some("us"));
+    expect(maybeMapleRegionFrom(Option.some("eu"))).toEqual(Option.some("eu"));
+    expect(maybeMapleRegionFrom(Option.some("ap"))).toEqual(Option.none());
   });
 
   test("mapleAddressesFrom resolves regional defaults and applies explicit per-host overrides", () => {
-    expect(mapleAddressesFrom("us", {})).toEqual(MAPLE_REGIONS.us);
-    expect(mapleAddressesFrom("eu", {})).toEqual(MAPLE_REGIONS.eu);
+    const noOverrides = { maybeApiUrl: Option.none(), maybeAppUrl: Option.none(), maybeIngestUrl: Option.none() };
+    expect(mapleAddressesFrom("us", noOverrides)).toEqual(MAPLE_REGIONS.us);
+    expect(mapleAddressesFrom("eu", noOverrides)).toEqual(MAPLE_REGIONS.eu);
     expect(
       mapleAddressesFrom("eu", {
-        MAPLE_API_URL: "http://127.0.0.1:4100/",
-        MAPLE_APP_URL: "http://127.0.0.1:4101///",
-        MAPLE_INGEST_URL: "http://127.0.0.1:4102/",
+        maybeApiUrl: Option.some("http://127.0.0.1:4100/"),
+        maybeAppUrl: Option.some("http://127.0.0.1:4101///"),
+        maybeIngestUrl: Option.some("http://127.0.0.1:4102/"),
       }),
     ).toEqual({
       api: "http://127.0.0.1:4100",
