@@ -10,7 +10,7 @@ import type {
   MonitorSpec,
   MonitorState,
 } from "jive-resource-provider-observability";
-import { PAGE_FIELDS, decoded, errorDetailOf, nextCursorOf, succeeded, unexpected } from "./answers";
+import { PAGE_FIELDS, decoded, nextCursorOf, succeeded, unexpected } from "./answers";
 import { partOf, type AnswerOf, type CallOf } from "./call";
 import { mapleFailed, type MapleFailure } from "./failure";
 import { MapleHttp, type MapleToken } from "./http/interface";
@@ -490,8 +490,9 @@ function* findFirstEscalationChainId({ token, doing }: MapleTask): Effect.fn.Ret
 function* createDefaultEmailDestination({ token, doing }: MapleTask): Effect.fn.Return<Result.Result<string, string>, MapleFailure, MapleHttp> {
   const http = yield* MapleHttp;
   const sessionAnswer = yield* http.session({ method: "GET", path: ["session"], apiKey: token.apiKey });
+  if (sessionAnswer.status === 429) return yield* unexpected({ answer: sessionAnswer, doing });
   if (!succeeded(sessionAnswer)) {
-    const suffix = Option.match(errorDetailOf(sessionAnswer), { onNone: () => "", onSome: (text) => `: ${text}` });
+    const suffix = Option.match(sessionAnswer.maybeErrorDetail, { onNone: () => "", onSome: (text) => `: ${text}` });
     return Result.fail(`reading the Maple session returned HTTP ${sessionAnswer.status}${suffix}`);
   }
   const maybeSession = Schema.decodeUnknownOption(SessionUserJson)(sessionAnswer.text);
@@ -505,9 +506,9 @@ function* createDefaultEmailDestination({ token, doing }: MapleTask): Effect.fn.
     enabled: true,
   };
   const destAnswer = yield* http.send({ apiKey: token.apiKey, method: "POST", path: ["alerts", "destinations"], maybeBody: Option.some(destBody) });
-  if (destAnswer.refusesSignIn) return yield* unexpected({ answer: destAnswer, doing });
+  if (destAnswer.refusesSignIn || destAnswer.status === 429) return yield* unexpected({ answer: destAnswer, doing });
   if (!succeeded(destAnswer)) {
-    const suffix = Option.match(errorDetailOf(destAnswer), { onNone: () => "", onSome: (text) => `: ${text}` });
+    const suffix = Option.match(destAnswer.maybeErrorDetail, { onNone: () => "", onSome: (text) => `: ${text}` });
     return Result.fail(`creating a default email destination returned HTTP ${destAnswer.status}${suffix}`);
   }
   const created = yield* decoded({ schema: V2AlertDestinationJson, answer: destAnswer, doing });
@@ -847,6 +848,9 @@ export function* status({ token, id, parts, reach }: CallOf<"monitor", "status">
     path: ["alerts", "rules", monitor, "checks"],
     query: { limit: "1" },
   });
+  if (checksAnswer.refusesSignIn || checksAnswer.status === 429) {
+    return yield* unexpected({ answer: checksAnswer, doing: `reading the latest check for Maple monitor "${monitor}"` });
+  }
   const maybeCheck = succeeded(checksAnswer)
     ? Option.flatMap(Schema.decodeUnknownOption(V2AlertCheckListJson)(checksAnswer.text), ({ data }) => Arr.head(data))
     : Option.none();

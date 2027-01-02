@@ -3,6 +3,7 @@ import { Effect, Option, Result } from "effect";
 import { credentialFor, needsIngestSource, resourcesCoveredBy } from "../src/credential";
 import { mapleIdentity } from "../src/identity";
 import { errorDetailOf, unexpected } from "../src/component/maple/answers";
+import { retryAfterMs } from "../src/component/maple/http/retryAfter";
 import { encodeDashboardVariable, encodeDashboardWidget, encodeTimeRange, panelTypeToMaple, promqlDisplayTypeFor } from "../src/component/maple/dashboards";
 import {
   buildMapleRuleQueryFields,
@@ -623,31 +624,43 @@ describe("monitor validation and query_builder_draft", () => {
     );
   });
 
-  test("errorDetailOf extracts structured Maple v2 error messages safely and ignores raw bodies", () => {
-    const answerOf = (text: string, status = 400) => ({ status, maybeRetryAfter: Option.none<string>(), text, refusesSignIn: false });
-    expect(
-      errorDetailOf(
-        answerOf(
-          JSON.stringify({
-            error: {
-              code: "alert_invalid",
-              message: "  Invalid alert rule:\n  at least one destination must be selected  ",
-              param: "destination_ids",
-            },
-          }),
-        ),
-      ),
-    ).toEqual(Option.some("Invalid alert rule: at least one destination must be selected (destination_ids)"));
-    expect(errorDetailOf(answerOf(JSON.stringify({ error: { message: "a".repeat(320) } })))).toEqual(Option.some(`${"a".repeat(297)}...`));
-    expect(errorDetailOf(answerOf(JSON.stringify({ error: "plain_secret_text" })))).toEqual(Option.none());
-    expect(errorDetailOf(answerOf("<html>502 Bad Gateway</html>", 502))).toEqual(Option.none());
-    expect(errorDetailOf(answerOf(JSON.stringify({ error: { type: "permission_error", code: "insufficient_scope" } }), 403))).toEqual(Option.none());
+  test("bound the complete Maple detail and suppress unstructured or credential-bearing errors", () => {
+    const detail = (text: string) => errorDetailOf({ text }, ["sensitive-example"]);
+    const structured = (message: string, param: string) => detail(JSON.stringify({ error: { message, param } }));
+    expect(structured("  Invalid alert rule:\n  at least one destination must be selected  ", "destination_ids")).toEqual(
+      Option.some("Invalid alert rule: at least one destination must be selected (destination_ids)"),
+    );
+    expect(detail(JSON.stringify({ error: { message: "a".repeat(320) } }))).toEqual(Option.some(`${"a".repeat(297)}...`));
+    expect(structured("a".repeat(296), "b")).toEqual(Option.some(`${"a".repeat(296)} (b)`));
+    expect(structured("a".repeat(297), "b")).toEqual(Option.some(`${"a".repeat(297)}...`));
+    expect(structured("bad", "b".repeat(500))).toEqual(Option.some(`bad (${"b".repeat(292)}...`));
+    expect(structured(`${"a".repeat(296)}🌍abcd`, "")).toEqual(Option.some(`${"a".repeat(296)}...`));
+    expect(structured(`${"a".repeat(290)}sensitive-example`, "")).toEqual(Option.none());
+    expect(structured("no", "sensitive-example")).toEqual(Option.none());
+    expect(detail(JSON.stringify({ error: "plain_secret_text" }))).toEqual(Option.none());
+    expect(detail("<html>502 Bad Gateway</html>")).toEqual(Option.none());
+    expect(detail(JSON.stringify({ error: { type: "permission_error", code: "insufficient_scope" } }))).toEqual(Option.none());
+    const maybeErrorDetail = structured("Invalid alert rule: missing destination", "");
     expect(
       unexpected({
-        answer: answerOf(JSON.stringify({ error: { message: "Invalid alert rule: missing destination" } }), 400),
+        answer: { status: 400, text: "", refusesSignIn: false, maybeRetryAfterMs: Option.none(), maybeErrorDetail },
         doing: 'creating Maple monitor "CPU"',
       }).message,
     ).toBe('creating Maple monitor "CPU": Maple answered HTTP 400: Invalid alert rule: missing destination');
+  });
+
+  test("decode Retry-After without returning arbitrary header text or unsafe millisecond delays", () => {
+    const now = Date.parse("2030-01-01T00:00:00Z");
+    expect(retryAfterMs(" 0017 ", now)).toEqual(Option.some(17_000));
+    expect(retryAfterMs("0", now)).toEqual(Option.some(0));
+    expect(retryAfterMs("Tue, 01 Jan 2030 00:00:17 GMT", now + 100)).toEqual(Option.some(16_900));
+    expect(retryAfterMs("Tuesday, 01-Jan-30 00:00:17 GMT", now)).toEqual(Option.some(17_000));
+    expect(retryAfterMs("Tue Jan  1 00:00:17 2030", now)).toEqual(Option.some(17_000));
+    expect(retryAfterMs("Sunday, 06-Nov-94 08:49:37 GMT", now)).toEqual(Option.some(0));
+    expect(retryAfterMs("Tue, 01 Jan 2030 00:00:00 GMT", now + 100)).toEqual(Option.some(0));
+    for (const value of ["", "-1", "+1", "1.5", "1e3", "1, 3", "2s", "secret", "9007199254741", "2030-01-01", "Tue, 31 Feb 2030 00:00:00 GMT"]) {
+      expect(retryAfterMs(value, now)).toEqual(Option.none());
+    }
   });
 
   test("buildMapleRuleQueryFields conforms to @maple/query-model for metric, log, and raw", () => {

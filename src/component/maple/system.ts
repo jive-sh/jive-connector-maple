@@ -30,8 +30,11 @@ export type MapleSystem = ConnectorSystem<readonly [typeof observability], Maple
  * `observability.dashboard`. Credentials stay sealed inside the component and are never vended to CI runners.
  */
 export function mapleSystem(input: { readonly defaultRegion: () => MapleRegion; readonly addressesFor: (region: MapleRegion) => MapleAddresses }): MapleSystem {
-  const provided = <A>(region: MapleRegion, step: () => Effect.fn.Return<A, MapleFailure, MapleHttp>): Effect.Effect<A, MapleFailure> =>
-    pipe(Effect.gen(step), Effect.provide(Layer.suspend(() => mapleHttpLayer(input.addressesFor(region)))));
+  const provided = <A>(
+    region: MapleRegion,
+    step: () => Effect.fn.Return<A, MapleFailure, MapleHttp>,
+    secrets: ReadonlyArray<string> = [],
+  ): Effect.Effect<A, MapleFailure> => pipe(Effect.gen(step), Effect.provide(Layer.suspend(() => mapleHttpLayer(input.addressesFor(region), secrets))));
 
   /** Signing in, and ending a sign-in. */
   const runInRegion = <A>(region: MapleRegion, step: () => Effect.fn.Return<A, MapleFailure, MapleHttp>): Effect.Effect<A, SystemFailure> =>
@@ -41,7 +44,7 @@ export function mapleSystem(input: { readonly defaultRegion: () => MapleRegion; 
     <CallInput extends { readonly token: MapleToken }, A>(step: (callInput: CallInput) => Effect.fn.Return<A, MapleFailure, MapleHttp>) =>
     (callInput: CallInput): Effect.Effect<A, SystemError> =>
       Effect.mapError(
-        provided(callInput.token.region, () => step(callInput)),
+        provided(callInput.token.region, () => step(callInput), signIn.secretsOf(callInput.token)),
         toSystemError,
       );
 

@@ -300,6 +300,30 @@ test("Maple silent for 20 seconds didn't answer", async () => {
   }
 });
 
+test.each([
+  { status: 401, failed: { _tag: "SignInExpired" } },
+  { status: 429, failed: { _tag: "SystemFailure", message: "listing Maple log streams: Maple answered HTTP 429 (retry after 17s)" } },
+])("preserve HTTP $status when the error body stalls after the headers", async ({ status, failed }) => {
+  const { promise: reading, resolve: read } = Promise.withResolvers<void>();
+  const response = new Response("", { status, headers: { "retry-after": "17" } });
+  const body = spyOn(response, "text").mockImplementation(() => {
+    read();
+    return new Promise<string>(() => {});
+  });
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => response, { preconnect: () => {} }));
+  jest.useFakeTimers();
+  try {
+    const answer = run(system().resources.log.list({ ...callWith(), parent: { namespace: "prod" } }));
+    await reading;
+    jest.advanceTimersByTime(20_000);
+    expect(await answer).toMatchObject({ failed });
+  } finally {
+    jest.useRealTimers();
+    fetchSpy.mockRestore();
+    body.mockRestore();
+  }
+});
+
 test("what is asked of a person names what the resources checked can do", () => {
   const { system: name, credentialFor: asked } = system();
   expect(name).toBe("maple");

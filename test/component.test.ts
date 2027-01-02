@@ -624,6 +624,22 @@ describe("a call to Maple", () => {
     }
   });
 
+  test("drop credential echoes before shortening a detail and never copy invalid retry headers", async () => {
+    for (const secret of [API_KEY, SOURCE_SECRET]) {
+      const error = { message: "x".repeat(285), param: secret };
+      maple.maybeEveryCall = Option.some(() => Response.json({ error }, { status: 429, headers: { "retry-after": "not-a-delay" } }));
+      expect(await list()).toMatchObject({ status: "refused", reason: expect.stringMatching(/Maple answered HTTP 429$/) });
+      expect(await status()).toEqual({ _tag: "Connected" });
+    }
+  });
+
+  test("cap the complete error detail including the parameter in a real request", async () => {
+    const error = { message: "bad", param: "x".repeat(500) };
+    maple.maybeEveryCall = Option.some(answering({ error }, 400));
+    expect(await list()).toMatchObject({ status: "refused", reason: expect.stringContaining(`HTTP 400: bad (${"x".repeat(292)}...`) });
+    expect(await status()).toEqual({ _tag: "Connected" });
+  });
+
   test("goes nowhere but to HTTPS or 127.0.0.1", async () => {
     for (const address of [maple.address.replace("127.0.0.1", "localhost"), "ftp://127.0.0.1", "maple"]) {
       process.env["MAPLE_API_URL"] = address;
@@ -1137,6 +1153,15 @@ describe("monitors", () => {
     expect(last(maple.bodies("POST", RULES))).toMatchObject({ destination_ids: [provisionedId] });
   });
 
+  test.each(["GET /api/auth/session", "POST /v2/alerts/destinations"])("preserve the retry delay from %s during routing", async (route) => {
+    maple.destinations = [];
+    maple.escalationChains = [];
+    maple.answers.set(route, () => Response.json({}, { status: 429, headers: { "retry-after": "13" } }));
+    expect(await create()).toMatchObject({ status: "refused", reason: expect.stringContaining("HTTP 429 (retry after 13s)") });
+    expect(maple.sent("POST", RULES)).toEqual([]);
+    expect(await status()).toEqual({ _tag: "Connected" });
+  });
+
   test("refuse monitor creation cleanly when no routing exists and creating a default destination fails", async () => {
     maple.destinations = [];
     maple.escalationChains = [];
@@ -1488,10 +1513,40 @@ describe("monitors", () => {
       ]);
     });
 
-    test("without their latest check when Maple won't say it", async () => {
-      for (const answer of [answering({}, 500), text("{}")]) {
+    test("expire the sign-in when only the latest check refuses the API key", async () => {
+      const checks = `${RULES}/${rule}/checks`;
+      maple.answers.set(`GET ${checks}`, answering({ error: { type: "authentication_error", code: "invalid_credentials" } }, 401));
+      expect(await status()).toEqual({ _tag: "Connected" });
+      expect(await stateOf()).toMatchObject({ status: "refused", reason: expect.stringContaining("sign in again") });
+      expect(maple.seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
+        `GET ${RULES}/${rule}`,
+        "GET /v2/alerts/incidents",
+        "GET /v2/alerts/silences",
+        `GET ${checks}`,
+      ]);
+      expect(await status()).toEqual({ _tag: "SignInExpired" });
+    });
+
+    test.each([
+      {
+        name: "with a retry delay",
+        answer: () => Response.json({}, { status: 429, headers: { "retry-after": "17" } }),
+        suffix: /HTTP 429 \(retry after 17s\)$/,
+      },
+      { name: "without a retry delay", answer: answering({}, 429), suffix: /HTTP 429$/ },
+    ])("report a rate limit on the latest check $name and keep the sign-in", async ({ answer, suffix }) => {
+      const checks = `${RULES}/${rule}/checks`;
+      maple.answers.set(`GET ${checks}`, answer);
+      expect(await stateOf()).toMatchObject({ status: "refused", reason: expect.stringMatching(suffix) });
+      expect(maple.sent("GET", checks)).toHaveLength(1);
+      expect(await status()).toEqual({ _tag: "Connected" });
+    });
+
+    test("keep the sign-in and report no data when the optional latest check is unavailable or unreadable", async () => {
+      for (const answer of [answering({}, 403), answering({}, 404), answering({}, 500), text("{}"), text("not JSON")]) {
         maple.answers.set(`GET ${RULES}/${rule}/checks`, answer);
         expect(await stateOf()).toMatchObject({ status: "found", state: "noData" });
+        expect(await status()).toEqual({ _tag: "Connected" });
       }
     });
 
