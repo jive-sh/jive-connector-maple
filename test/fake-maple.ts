@@ -119,7 +119,8 @@ export class FakeMaple {
         return Response.json({ status: "pending", interval: 2 });
       case "complete":
         return Response.json({ status: "complete", token: next.token, orgId: "org_maple_1", userId: "user_maple_1" });
-      default:
+      case "denied":
+      case "expired":
         return Response.json({ status: next.kind });
     }
   }

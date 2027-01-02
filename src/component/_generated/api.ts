@@ -19,6 +19,7 @@ import type * as maple_dashboards from "../maple/dashboards.js";
 import type * as maple_failure from "../maple/failure.js";
 import type * as maple_http_impl from "../maple/http/impl.js";
 import type * as maple_http_interface from "../maple/http/interface.js";
+import type * as maple_http_retryAfter from "../maple/http/retryAfter.js";
 import type * as maple_logs from "../maple/logs.js";
 import type * as maple_metrics from "../maple/metrics.js";
 import type * as maple_monitors from "../maple/monitors.js";
@@ -49,6 +50,7 @@ const fullApi: ApiFromModules<{
   "maple/failure": typeof maple_failure;
   "maple/http/impl": typeof maple_http_impl;
   "maple/http/interface": typeof maple_http_interface;
+  "maple/http/retryAfter": typeof maple_http_retryAfter;
   "maple/logs": typeof maple_logs;
   "maple/metrics": typeof maple_metrics;
   "maple/monitors": typeof maple_monitors;

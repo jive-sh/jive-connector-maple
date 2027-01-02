@@ -54,7 +54,9 @@ export interface MapleIngestRequest {
 
 export interface MapleAnswer {
   readonly status: number;
-  readonly maybeRetryAfter: Option.Option<string>;
+  readonly maybeRetryAfterMs: Option.Option<number>;
+  readonly maybeErrorDetail: Option.Option<string>;
+  /** Successful responses only. Error bodies stay inside the HTTP client. */
   readonly text: string;
   /** Maple no longer takes the API key the call was made with. */
   readonly refusesSignIn: boolean;

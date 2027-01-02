@@ -1,6 +1,7 @@
-import { Effect, Layer, Option, pipe } from "effect";
+import { Clock, Effect, Layer, Option, Result, pipe } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import type { MapleAddresses } from "../../../regions";
+import { errorDetailOf } from "../answers";
 import { mapleFailed, type MapleFailure } from "../failure";
 import {
   MapleHttp,
@@ -13,6 +14,7 @@ import {
   type MapleSendRequest,
   type MapleSessionRequest,
 } from "./interface";
+import { retryAfterMs } from "./retryAfter";
 
 const TIMEOUT = "20 seconds";
 
@@ -37,6 +39,7 @@ class MapleHttpImpl implements IMapleHttp {
   constructor(
     private readonly client: HttpClient.HttpClient,
     readonly addresses: MapleAddresses,
+    private readonly secrets: ReadonlyArray<string>,
   ) {}
 
   *device({ path, body }: MapleDeviceRequest): Effect.fn.Return<MapleAnswer, MapleFailure> {
@@ -96,31 +99,43 @@ class MapleHttpImpl implements IMapleHttp {
     if (!mayReceiveToken(targetAddress)) {
       return yield* mapleFailed("Maple's address isn't HTTPS, so nothing was sent");
     }
+    // A body failure or timeout cannot undo a status already received on this request.
+    let maybeFailure = Option.none<MapleAnswer>();
     const exchange = Effect.gen({ self: this }, function* () {
       const response = yield* this.client.execute(
         pipe(request, HttpClientRequest.setHeaders({ accept: "application/json", "user-agent": "jive-connector-maple" })),
       );
-      return {
+      const receivedAt = yield* Clock.currentTimeMillis;
+      const ok = response.status >= 200 && response.status < 300;
+      const maybeRetryAfterMs =
+        response.status === 429
+          ? Option.flatMap(Option.fromUndefinedOr(response.headers["retry-after"]), (header) => retryAfterMs(header, receivedAt))
+          : Option.none<number>();
+      const answer: MapleAnswer = {
         status: response.status,
-        maybeRetryAfter: Option.fromUndefinedOr(response.headers["retry-after"]),
-        text: yield* response.text,
+        maybeRetryAfterMs,
+        maybeErrorDetail: Option.none(),
+        text: "",
         refusesSignIn: false,
       };
+      if (!ok) maybeFailure = Option.some(answer);
+      const text = yield* response.text;
+      if (ok) return { ...answer, text };
+      return this.secrets.length > 0 ? { ...answer, maybeErrorDetail: errorDetailOf({ text }, this.secrets) } : answer;
     });
-    return yield* pipe(
-      exchange,
-      Effect.timeout(TIMEOUT),
-      // Drop the transport cause: an HTTP error can serialize headers and bearer credentials.
-      Effect.mapError(() => mapleFailed(`Maple didn't answer ${named}`, Option.some("mapleUnusable"))),
-    );
+    const result = yield* Effect.result(Effect.timeout(exchange, TIMEOUT));
+    if (Result.isSuccess(result)) return result.success;
+    if (Option.isSome(maybeFailure)) return maybeFailure.value;
+    // Drop the transport cause: an HTTP error can serialize headers and bearer credentials.
+    return yield* mapleFailed(`Maple didn't answer ${named}`, Option.some("mapleUnusable"));
   }
 }
 
-export const mapleHttpLayer = (addresses: MapleAddresses): Layer.Layer<MapleHttp> =>
+export const mapleHttpLayer = (addresses: MapleAddresses, secrets: ReadonlyArray<string>): Layer.Layer<MapleHttp> =>
   pipe(
     Layer.effect(
       MapleHttp,
-      Effect.map(HttpClient.HttpClient, (client) => new MapleHttpImpl(client, addresses)),
+      Effect.map(HttpClient.HttpClient, (client) => new MapleHttpImpl(client, addresses, secrets)),
     ),
     Layer.provide(FetchHttpClient.layer),
     Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { redirect: "manual" })),

@@ -39,30 +39,34 @@ const compact = (text: string): string => text.replace(/\s+/g, " ").trim();
  * Extracts the safe public `error.message` (and optional `error.param`) from Maple's structured v2
  * error envelope without ever surfacing raw response bodies, HTML, or headers.
  */
-export function errorDetailOf(answer: MapleAnswer): Option.Option<string> {
+export function errorDetailOf(answer: { readonly text: string }, secrets: ReadonlyArray<string>): Option.Option<string> {
   const maybeEnvelope = Schema.decodeUnknownOption(V2ErrorBody)(answer.text);
   if (Option.isNone(maybeEnvelope)) return Option.none();
   const { message: maybeRawMessage, param: maybeRawParam } = maybeEnvelope.value.error;
   const maybeMessage = Option.filter(Option.map(maybeRawMessage, compact), (text) => text !== "");
   if (Option.isNone(maybeMessage)) return Option.none();
-  const clipped = maybeMessage.value.length > MAX_ERROR_DETAIL_LENGTH ? `${maybeMessage.value.slice(0, MAX_ERROR_DETAIL_LENGTH - 3)}...` : maybeMessage.value;
   const maybeParam = Option.filter(Option.map(maybeRawParam, compact), (text) => text !== "");
-  return Option.match(maybeParam, {
-    onNone: () => Option.some(clipped),
-    onSome: (param) => Option.some(`${clipped} (${param})`),
+  const detail = Option.match(maybeParam, {
+    onNone: () => maybeMessage.value,
+    onSome: (param) => `${maybeMessage.value} (${param})`,
   });
+  // Check before clipping. A prefix of an echoed credential would escape exact-secret scrubbing.
+  if (secrets.some((secret) => secret !== "" && detail.includes(secret))) return Option.none();
+  if (detail.length <= MAX_ERROR_DETAIL_LENGTH) return Option.some(detail);
+  const prefix = detail.slice(0, MAX_ERROR_DETAIL_LENGTH - 3).replace(/[\uD800-\uDBFF]$/, "");
+  return Option.some(`${prefix}...`);
 }
 
 /** Formats an unexpected HTTP status from Maple without leaking raw headers or credentials. */
 export function unexpected({ answer, doing }: { readonly answer: MapleAnswer; readonly doing: string }, maybeCode = Option.none<RefusalCode>()): MapleFailure {
   const retry = Option.match(
-    Option.filter(answer.maybeRetryAfter, () => answer.status === 429),
+    Option.filter(answer.maybeRetryAfterMs, () => answer.status === 429),
     {
       onNone: () => "",
-      onSome: (seconds) => ` (retry after ${seconds}s)`,
+      onSome: (delay) => ` (retry after ${Math.ceil(delay / 1000)}s)`,
     },
   );
-  const detail = Option.match(errorDetailOf(answer), {
+  const detail = Option.match(answer.maybeErrorDetail, {
     onNone: () => "",
     onSome: (text) => `: ${text}`,
   });
