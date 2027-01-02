@@ -4,6 +4,7 @@ import { credentialFor, needsIngestSource, resourcesCoveredBy } from "../src/cre
 import { mapleIdentity } from "../src/identity";
 import { errorDetailOf, unexpected } from "../src/component/maple/answers";
 import { encodeDashboardVariable, encodeDashboardWidget, encodeTimeRange, panelTypeToMaple, promqlDisplayTypeFor } from "../src/component/maple/dashboards";
+import { validateMetricBatchNames } from "../src/component/maple/metrics";
 import {
   buildMapleRuleQueryFields,
   quoteWhereClauseValue,
@@ -297,6 +298,65 @@ describe("OTLP/HTTP JSON builders", () => {
     { name: "a count that isn't one", answer: '{"partialSuccess":{"rejectedDataPoints":"some"}}' },
   ])("checkOtlpPartialSuccess takes $name as success", async ({ answer }) => {
     expect(Result.isSuccess(await run(checkOtlpPartialSuccess(answer, "metrics")))).toBe(true);
+  });
+});
+
+describe("metric batch name validation", () => {
+  const sample = { timestamp: 1_700_000_000_000, value: 1, kind: "gauge" as const };
+
+  test("accepts empty batches and valid letter-first names with punctuation up to 200 chars", async () => {
+    expect(Result.isSuccess(await run(validateMetricBatchNames("prod", [])))).toBe(true);
+    expect(
+      Result.isSuccess(
+        await run(
+          validateMetricBatchNames("prod", [
+            { name: "a", samples: [sample] },
+            { name: "http.server.request_duration-ms2", samples: [sample] },
+            { name: "Z".repeat(200), samples: [sample] },
+          ]),
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  test.each([
+    { label: "digit-first name", badName: "9bad" },
+    { label: "empty name", badName: "" },
+    { label: "leading dot", badName: ".bad" },
+    { label: "leading underscore", badName: "_bad" },
+    { label: "leading hyphen", badName: "-bad" },
+    { label: "leading slash", badName: "/bad" },
+    { label: "internal slash", badName: "http/requests" },
+    { label: "leading whitespace", badName: " http.requests" },
+    { label: "internal whitespace", badName: "http requests" },
+    { label: "trailing whitespace", badName: "http.requests " },
+    { label: "name exceeding 200 chars", badName: "a".repeat(201) },
+  ])("rejects $label after a valid item", async ({ badName }) => {
+    const result = await run(
+      validateMetricBatchNames("prod", [
+        { name: "http.requests", samples: [sample] },
+        { name: badName, samples: [sample] },
+      ]),
+    );
+    expect(result).toMatchObject({
+      failure: expect.objectContaining({
+        message: `Invalid metric name "${badName}" for namespace "prod".`,
+      }),
+    });
+  });
+
+  test("rejects an invalid metric name even when its samples array is empty", async () => {
+    const result = await run(
+      validateMetricBatchNames("prod", [
+        { name: "http.requests", samples: [sample] },
+        { name: "9bad", samples: [] },
+      ]),
+    );
+    expect(result).toMatchObject({
+      failure: expect.objectContaining({
+        message: 'Invalid metric name "9bad" for namespace "prod".',
+      }),
+    });
   });
 });
 

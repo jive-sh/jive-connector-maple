@@ -1,5 +1,5 @@
 import { Array as Arr, Clock, Effect, Option, Result, Schema } from "effect";
-import type { MetricBatchItem, MetricKind, MetricResource, MetricSample } from "jive-resource-provider-observability";
+import { metricId, type MetricBatchItem, type MetricKind, type MetricResource, type MetricSample } from "jive-resource-provider-observability";
 import { PAGE_FIELDS, decoded, nextCursorOf, succeeded, unexpected } from "./answers";
 import { partOf, sourceSecretOf, type AnswerOf, type CallOf } from "./call";
 import { mapleFailed, type MapleFailure } from "./failure";
@@ -189,6 +189,15 @@ export function* ingest({
   return { status: "accepted", count: samples.length };
 }
 
+/** Validates every metric name in a batch against the observability provider's `metricId` format. */
+export function validateMetricBatchNames(namespace: string, metrics: ReadonlyArray<MetricBatchItem>): Effect.Effect<void, MapleFailure> {
+  const maybeInvalid = Arr.findFirst(metrics, (item) => Option.isNone(metricId.fromParts({ namespace, name: item.name })));
+  if (Option.isSome(maybeInvalid)) {
+    return Effect.fail(mapleFailed(`Invalid metric name "${maybeInvalid.value.name}" for namespace "${namespace}".`));
+  }
+  return Effect.void;
+}
+
 /** Ingests a batch of metrics under `namespace` into Maple via OTLP/HTTP JSON. */
 export function* ingestBatch({
   token,
@@ -201,9 +210,10 @@ export function* ingestBatch({
   readonly metrics: ReadonlyArray<MetricBatchItem>;
 }): Effect.fn.Return<{ readonly status: "accepted"; readonly count: number }, MapleFailure, MapleHttp> {
   const sourceSecret = yield* sourceSecretOf(token);
+  const namespace = yield* partOf(parts, "namespace");
+  yield* validateMetricBatchNames(namespace, metrics);
   const totalCount = metrics.reduce((sum, item) => sum + item.samples.length, 0);
   if (totalCount === 0) return { status: "accepted", count: 0 };
-  const namespace = yield* partOf(parts, "namespace");
   const http = yield* MapleHttp;
   const payload = buildOtlpMetricsPayload({ namespace, items: metrics });
   const answer = yield* http.ingest({ sourceSecret, path: ["metrics"], body: payload });

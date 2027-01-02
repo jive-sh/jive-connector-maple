@@ -794,6 +794,70 @@ describe("metrics", () => {
     expect(maple.seen).toEqual([]);
   });
 
+  test.each([
+    { label: "digit-first name", badName: "9bad" },
+    { label: "empty name", badName: "" },
+    { label: "leading dot", badName: ".bad" },
+    { label: "leading underscore", badName: "_bad" },
+    { label: "leading hyphen", badName: "-bad" },
+    { label: "leading slash", badName: "/bad" },
+    { label: "whitespace in name", badName: "bad name" },
+    { label: "name exceeding 200 chars", badName: "a".repeat(201) },
+  ])("refuse a mixed batch containing $label before sending any samples", async ({ badName }) => {
+    const sample = { timestamp: 1_700_000_000_000, value: 1, kind: "gauge" };
+    expect(
+      await call("metrics:ingestBatch", {
+        id: "prod",
+        metrics: [
+          { name: "http.requests", samples: [sample] },
+          { name: badName, samples: [{ ...sample, value: 2 }] },
+        ],
+      }),
+    ).toEqual({
+      status: "refused",
+      reason: expect.stringContaining(`Invalid metric name "${badName}" for namespace "prod".`),
+    });
+    expect(maple.seen).toEqual([]);
+  });
+
+  test("send one request for a valid letter-first batch and preserve names, count, and partialSuccess handling", async () => {
+    const maxLengthName = `m${"a0._-".repeat(39)}abcd`;
+    expect(maxLengthName).toHaveLength(200);
+    expect(
+      await call("metrics:ingestBatch", {
+        id: "prod",
+        metrics: [
+          { name: "http.server.request_duration-ms", unit: "ms", samples: [{ timestamp: 1_700_000_000_000, value: 12, kind: "histogram" }] },
+          {
+            name: maxLengthName,
+            samples: [
+              { timestamp: 1_700_000_001_000, value: 1, kind: "counter" },
+              { timestamp: 1_700_000_002_000, value: 2, kind: "counter" },
+            ],
+          },
+        ],
+      }),
+    ).toEqual({ status: "accepted", count: 3 });
+    expect(maple.sent("POST", "/v1/metrics")).toHaveLength(1);
+    const payload = Schema.decodeUnknownSync(
+      Schema.Struct({
+        resourceMetrics: Schema.Array(
+          Schema.Struct({
+            scopeMetrics: Schema.Array(
+              Schema.Struct({
+                metrics: Schema.Array(Schema.Struct({ name: Schema.String })),
+              }),
+            ),
+          }),
+        ),
+      }),
+    )(first(maple.bodies("POST", "/v1/metrics")));
+    expect(payload.resourceMetrics.flatMap(({ scopeMetrics }) => scopeMetrics.flatMap(({ metrics }) => metrics.map(({ name }) => name)))).toEqual([
+      "http.server.request_duration-ms",
+      maxLengthName,
+    ]);
+  });
+
   test("say when Maple refuses samples, all or some", async () => {
     const samples = [{ timestamp: 1, value: 1, kind: "gauge" }];
     const both = async () => [
