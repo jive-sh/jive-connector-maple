@@ -746,7 +746,10 @@ describe("metrics", () => {
   test("find an exact name on a later page and use its histogram type for both query paths", async () => {
     const next = "a+b/=";
     const match = { name: "http.requests", type: "histogram", service_name: "prod", unit: "ms" };
-    const other = [{ ...match, name: "http.requests.slow" }, { ...match, service_name: "staging", type: "gauge" }];
+    const other = [
+      { ...match, name: "http.requests.slow" },
+      { ...match, service_name: "staging", type: "gauge" },
+    ];
     maple.answers.set(
       "GET /v2/metrics",
       pages((cursor) => {
