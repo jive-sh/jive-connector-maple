@@ -20,26 +20,29 @@ const V2LogBreakdownResponse = Schema.fromJsonString(
   }),
 );
 
+const LogRows = Schema.Array(
+  Schema.Struct({
+    timestamp: Schema.String,
+    severity_text: Schema.String,
+    severity_number: Schema.Number,
+    service_name: Schema.String,
+    body: Schema.String,
+    log_attributes: Schema.OptionFromOptionalKey(Schema.Record(Schema.String, Schema.String)),
+    resource_attributes: Schema.OptionFromOptionalKey(Schema.Record(Schema.String, Schema.String)),
+  }),
+);
+const V2LogLookupResponse = Schema.fromJsonString(Schema.Struct({ data: LogRows }));
 const V2LogSearchResponse = Schema.fromJsonString(
   Schema.Struct({
-    data: Schema.Array(
-      Schema.Struct({
-        timestamp: Schema.String,
-        severity_text: Schema.String,
-        severity_number: Schema.Number,
-        service_name: Schema.String,
-        body: Schema.String,
-        log_attributes: Schema.OptionFromOptionalKey(Schema.Record(Schema.String, Schema.String)),
-        resource_attributes: Schema.OptionFromOptionalKey(Schema.Record(Schema.String, Schema.String)),
-      }),
-    ),
+    data: LogRows,
+    has_more: Schema.Boolean,
     next_cursor: Schema.OptionFromOptionalNullOr(Schema.String),
   }),
 );
 
 const encodeCursor = Schema.encodeSync(Schema.Struct({ cursor: Schema.OptionFromNullOr(Schema.String) }));
 
-/** Lists log streams (services) observed under `namespace` over the last 30 days. */
+/** Lists up to 100 services observed under `namespace` over the last 30 days. */
 export function* list({
   token,
   parent: { namespace },
@@ -101,7 +104,7 @@ export function* get({
     }),
   });
   if (!succeeded(answer)) return yield* unexpected({ answer, doing: `checking Maple log stream "${stream}"` });
-  const body = yield* decoded({ schema: V2LogSearchResponse, answer, doing: `checking Maple log stream "${stream}"` });
+  const body = yield* decoded({ schema: V2LogLookupResponse, answer, doing: `checking Maple log stream "${stream}"` });
   if (body.data.length === 0) return { status: "missing" };
   return {
     status: "found",
@@ -166,6 +169,12 @@ export function* query(asked: CallOf<"log", "query">): Effect.fn.Return<AnswerOf
   const answer = yield* http.send({ apiKey: token.apiKey, method: "POST", path: ["logs", "search"], maybeBody: Option.some(body) });
   if (!succeeded(answer)) return yield* unexpected({ answer, doing: `searching Maple logs for "${stream}"` });
   const parsed = yield* decoded({ schema: V2LogSearchResponse, answer, doing: `searching Maple logs for "${stream}"` });
+  const maybeNext = parsed.has_more
+    ? Option.filter(parsed.next_cursor, (cursor) => cursor.trim() !== "" && !Option.contains(maybeCursor, cursor))
+    : Option.none<string>();
+  if (parsed.has_more && Option.isNone(maybeNext)) {
+    return yield* mapleFailed("Maple reported more logs without a usable continuation cursor.");
+  }
 
   const entries = parsed.data.map((row) => {
     const parsedTs = Date.parse(row.timestamp);
@@ -183,6 +192,6 @@ export function* query(asked: CallOf<"log", "query">): Effect.fn.Return<AnswerOf
   return {
     status: "listed",
     entries,
-    ...encodeCursor({ cursor: parsed.next_cursor }),
+    ...encodeCursor({ cursor: maybeNext }),
   };
 }

@@ -19,9 +19,10 @@ A public Jive connector for [Maple](https://maple.dev), implementing `jive-resou
   - `mute` and `unmute` via Maple `/v2/alerts/silences` and `/v2/alerts/silences/:id/end`
   - Returns the live alert-rule web URL (`${appUrl}/alerts/rules/<uuid>`, decoded from Maple's `alrt_...` v2 public ID while keeping `id` and `immutableId` as the v2 public ID) on every read, create, and update
 - **Logs (`logs` module / `observability.log`):**
-  - `list`, `get` via Maple `POST /v2/logs/breakdown` and `POST /v2/logs/search`
+  - `list` shows up to 100 services with logs in the namespace in the last 30 days. Maple’s `POST /v2/logs/breakdown` has no next page. A missing service may still have logs.
+  - `get` checks a known service directly over the same 30 days using `POST /v2/logs/search`.
   - `ingest` via Maple OTLP/HTTP JSON (`POST /v1/logs` with canonical OTLP severity numbers `5/9/13/17/21`)
-  - `query` via Maple `POST /v2/logs/search` with text search, minimum severity, limit, and cursor pagination
+  - `query` searches the requested time range with text, minimum severity and limit filters via `POST /v2/logs/search`. Pass the returned cursor unchanged for the next page. A null cursor ends the search. If Maple reports more results without a usable new cursor, the query returns `refused`.
   - `create`, `update`, `remove` return `refused` because log streams are created implicitly on ingest
 - **Dashboards (`dashboards` module / `observability.dashboard`):**
   - `create`, `get`, `list`, `update`, `remove` via Maple `/v2/dashboards` and `/v2/dashboards/:id`, namespace-scoped with `ns:<namespace>` tags

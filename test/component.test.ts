@@ -1714,6 +1714,7 @@ describe("logs", () => {
           { ...ROW, log_attributes: { order_id: "ord_1", both: "log" }, resource_attributes: { "service.namespace": "prod", both: "resource" } },
           { ...ROW, timestamp: "some time", severity_number: 0, severity_text: "warning" },
         ],
+        has_more: true,
         next_cursor: "cur_page_2",
       }),
     );
@@ -1725,7 +1726,7 @@ describe("logs", () => {
         { timestamp: from, severity: "warn", body: "checkout failed", attributes: {} },
       ],
     });
-    maple.answers.set(`POST ${SEARCH}`, answering({ data: [], ...wire('{"next_cursor":null}') }));
+    maple.answers.set(`POST ${SEARCH}`, answering({ data: [], has_more: false, ...wire('{"next_cursor":null}') }));
     expect(await ask({ cursor: "cur_page_2" })).toEqual({ status: "listed", entries: [], ...wire('{"cursor":null}') });
     const common = { start_time: new Date(from).toISOString(), end_time: new Date(to).toISOString() };
     const filters = { service_namespace: "prod", service_name: "api-gateway" };
@@ -1736,12 +1737,39 @@ describe("logs", () => {
   });
 
   test.each([
+    { name: "missing flag", page: { next_cursor: "next" } },
+    { name: "invalid flag", page: { has_more: "true", next_cursor: "next" } },
+    { name: "absent cursor", page: { has_more: true } },
+    { name: "null cursor", page: { has_more: true, ...wire('{"next_cursor":null}') } },
+    { name: "malformed cursor", page: { has_more: true, next_cursor: 42 } },
+    { name: "empty cursor", page: { has_more: true, next_cursor: "" } },
+    { name: "blank cursor", page: { has_more: true, next_cursor: "  " } },
+    { name: "repeated cursor", page: { has_more: true, next_cursor: "opaque_current" } },
+  ])("refuse an unusable log page with a $name", async ({ page }) => {
+    maple.answers.set(`POST ${SEARCH}`, answering({ data: [ROW], ...page }));
+    const answer = await ask({ cursor: "opaque_current" });
+    expect(answer).toMatchObject({ status: "refused" });
+    expect(answer).not.toHaveProperty("entries");
+    expect(JSON.stringify(answer)).not.toContain("opaque_current");
+    expect(maple.bodies("POST", SEARCH)).toHaveLength(1);
+  });
+
+  test("preserve opaque cursors and stop at a terminal page with a stale cursor", async () => {
+    const cursor = " opaque/+== ";
+    maple.answers.set(`POST ${SEARCH}`, answering({ data: [], has_more: true, next_cursor: cursor }));
+    expect(await ask()).toEqual({ status: "listed", entries: [], cursor });
+    maple.answers.set(`POST ${SEARCH}`, answering({ data: [], has_more: false, next_cursor: "stale" }));
+    expect(await ask({ cursor })).toEqual(wire('{"status":"listed","entries":[],"cursor":null}'));
+    expect(last(maple.bodies("POST", SEARCH))).toMatchObject({ cursor, filters: { service_namespace: "prod", service_name: "api-gateway" } });
+  });
+
+  test.each([
     { name: "nothing for what is blank", asked: { search: "  ", cursor: "" }, sent: {} },
     { name: "at least one", asked: { limit: 0 }, sent: { limit: 1 } },
     { name: "at most a hundred", asked: { limit: 5000 }, sent: { limit: 100 } },
     { name: "no limit for one that isn't a number", asked: { limit: Number.NaN }, sent: {} },
   ])("are queried for $name", async ({ asked, sent }) => {
-    maple.answers.set(`POST ${SEARCH}`, answering({ data: [] }));
+    maple.answers.set(`POST ${SEARCH}`, answering({ data: [], has_more: false }));
     expect(await ask(asked)).toMatchObject(wire('{"status":"listed","cursor":null}'));
     expect(spanIn(first(maple.bodies("POST", SEARCH))).rest).toEqual({ filters: { service_namespace: "prod", service_name: "api-gateway" }, ...sent });
   });
